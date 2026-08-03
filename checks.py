@@ -11,6 +11,7 @@ The three checks required by the assignment:
 import socket
 import ssl
 import time
+import logging
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -18,6 +19,11 @@ import requests
 import whois  # pip package: python-whois
 
 import config
+
+# Silence noisy socket error logging from python-whois library
+logging.getLogger("whois").setLevel(logging.CRITICAL)
+logging.getLogger("whois.whois").setLevel(logging.CRITICAL)
+
 
 
 def _hostname_from_url(url: str) -> str:
