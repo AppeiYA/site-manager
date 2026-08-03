@@ -1,0 +1,191 @@
+"""
+pdf_report.py
+-------------
+Generates PDF reports matching the structure of `Downloads/july 23 weekly report.pdf`.
+"""
+
+import os
+from datetime import datetime, timezone
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, KeepTogether
+
+import config
+
+
+def _ordinal_sup(n: int) -> str:
+    """Returns ordinal string with HTML superscript for title line (e.g. 23<sup>rd</sup>)."""
+    if 11 <= (n % 100) <= 13:
+        suffix = 'th'
+    else:
+        suffix = {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f"{n}<sup>{suffix}</sup>"
+
+
+def _ordinal_plain(n: int) -> str:
+    """Returns plain ordinal string for dates (e.g. 12th, 7th)."""
+    if 11 <= (n % 100) <= 13:
+        suffix = 'th'
+    else:
+        suffix = {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f"{n}{suffix}"
+
+
+def _fmt_ssl_date(dt: datetime | None) -> str:
+    if dt is None:
+        return "Unknown"
+    # Format e.g.: "3 September, 2026"
+    return dt.strftime("%-d %B, %Y") if hasattr(dt, 'strftime') else str(dt)
+
+
+def _fmt_domain_date(dt: datetime | None) -> str:
+    if dt is None:
+        return "Unknown"
+    # Format e.g.: "Wednesday, 12th of May, 2027"
+    day_str = _ordinal_plain(dt.day)
+    return f"{dt.strftime('%A')}, {day_str} of {dt.strftime('%B, %Y')}"
+
+
+def _days_until(dt: datetime | None) -> int | None:
+    if dt is None:
+        return None
+    now = datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (dt - now).days
+
+
+def generate_pdf_report(
+    results: list,
+    output_filename: str = "weekly_report.pdf",
+    report_type: str = "Weekly",
+    report_date: datetime | None = None
+) -> str:
+    """
+    Generates a PDF report formatted matching the target sample PDF.
+
+    `results` can be a list of result dicts or CheckResult SQLAlchemy objects.
+    """
+    if report_date is None:
+        report_date = datetime.now(timezone.utc)
+
+    doc = SimpleDocTemplate(
+        output_filename,
+        pagesize=letter,
+        leftMargin=54,  # 0.75 in
+        rightMargin=54,
+        topMargin=54,
+        bottomMargin=54
+    )
+
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+        'ReportTitle',
+        parent=styles['Normal'],
+        fontName='Helvetica-Bold',
+        fontSize=14,
+        leading=18,
+        alignment=1,  # Centered
+        spaceAfter=25
+    )
+
+    heading_style = ParagraphStyle(
+        'SiteHeading',
+        parent=styles['Normal'],
+        fontName='Helvetica',
+        fontSize=11,
+        leading=15,
+        spaceAfter=4
+    )
+
+    bullet_style = ParagraphStyle(
+        'SiteBullet',
+        parent=styles['Normal'],
+        fontName='Helvetica',
+        fontSize=10,
+        leading=14,
+        leftIndent=24,
+        firstLineIndent=-12,
+        spaceAfter=2
+    )
+
+    story = []
+
+    # Title line matching sample PDF format:
+    # "Weekly report on all the websites (23rd of July) 2026."
+    day_ord = _ordinal_sup(report_date.day)
+    month_name = report_date.strftime("%B")
+    year_str = report_date.strftime("%Y")
+    title_text = f"{report_type.capitalize()} report on all the websites ({day_ord} of {month_name}) {year_str}."
+
+    story.append(Paragraph(f"<b>{title_text}</b>", title_style))
+
+    for item in results:
+        # Flexible attribute/dict reading
+        if isinstance(item, dict):
+            name = item.get('site_name') or item.get('name', 'Unknown')
+            url = item.get('url', '')
+            ssl_expiry = item.get('ssl_expiry')
+            domain_expiry = item.get('domain_expiry')
+            is_up = item.get('is_up', True)
+            error_msg = item.get('error_message')
+            override_threat = item.get('override_threat')
+            is_bot_defender = item.get('is_bot_defender', False)
+        else:
+            name = getattr(item, 'site_name', 'Unknown')
+            url = getattr(item, 'url', '')
+            ssl_expiry = getattr(item, 'ssl_expiry', None)
+            domain_expiry = getattr(item, 'domain_expiry', None)
+            is_up = getattr(item, 'is_up', True)
+            error_msg = getattr(item, 'error_message', None)
+            override_threat = getattr(item, 'override_threat', None)
+            is_bot_defender = getattr(item, 'is_bot_defender', False)
+
+        site_block = []
+
+        # Heading: Site Name (URL)
+        head_html = f"<b>{name}</b> (<font color='#0066cc'><u>{url}</u></font>)"
+        site_block.append(Paragraph(head_html, heading_style))
+
+        # Bullet 1: SSL Expiry
+        ssl_days = _days_until(ssl_expiry)
+        ssl_text = _fmt_ssl_date(ssl_expiry)
+        if ssl_days is not None and ssl_days <= config.EXPIRY_WARNING_DAYS:
+            ssl_bullet = f"• &nbsp;The SSL expires on <font color='red'>{ssl_text}.</font>"
+        else:
+            ssl_bullet = f"• &nbsp;The SSL expires on {ssl_text}."
+        site_block.append(Paragraph(ssl_bullet, bullet_style))
+
+        # Bullet 2: Domain Expiry
+        domain_days = _days_until(domain_expiry)
+        domain_text = _fmt_domain_date(domain_expiry)
+        if domain_days is not None and domain_days <= config.EXPIRY_WARNING_DAYS:
+            dom_bullet = f"• &nbsp;The domain expires on <font color='red'>{domain_text}.</font>"
+        else:
+            dom_bullet = f"• &nbsp;The domain expires on {domain_text}."
+        site_block.append(Paragraph(dom_bullet, bullet_style))
+
+        # Bullet 3: Threat / Security status
+        if override_threat:
+            threat_text = override_threat
+        elif not is_up:
+            if is_bot_defender or (error_msg and ("403" in error_msg or "Cloudflare" in error_msg)):
+                threat_text = "There are no security or vulnerability threats (Protected by Bot Defender)."
+            else:
+                threat_text = f"Site is unreachable: {error_msg or 'No response'}."
+        else:
+            threat_text = "There are no security or vulnerability threats."
+
+        if not is_up and not override_threat and not is_bot_defender and not (error_msg and "403" in error_msg):
+            threat_bullet = f"• &nbsp;<font color='red'>{threat_text}</font>"
+        else:
+            threat_bullet = f"• &nbsp;{threat_text}"
+
+        site_block.append(Paragraph(threat_bullet, bullet_style))
+        site_block.append(Spacer(1, 14))
+
+        story.append(KeepTogether(site_block))
+
+    doc.build(story)
+    return output_filename

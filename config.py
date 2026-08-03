@@ -1,0 +1,78 @@
+"""
+config.py
+---------
+Central configuration for the website monitor.
+
+Edit SITES to add/remove websites. Everything else can be tuned
+via environment variables (see .env.example).
+"""
+
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+# ---------------------------------------------------------------------------
+# Websites to monitor
+# name  -> friendly name used in reports
+# url   -> full URL used for the HTTP/SSL check
+# domain-> bare hostname used for the WHOIS domain-expiry check
+# ---------------------------------------------------------------------------
+SITES = [
+    {"name": "Adeajala Ministries", "url": "https://adeajalaministries.org", "domain": "adeajalaministries.org"},
+    {"name": "Demmy Build Mart", "url": "https://demmybuildmart.com", "domain": "demmybuildmart.com"},
+    {"name": "TKS Pharmacy", "url": "https://tksrx.com", "domain": "tksrx.com"},
+    {"name": "D Insight Apparel", "url": "https://dinsightapparel.com", "domain": "dinsightapparel.com"},
+    {"name": "COGI Service Solution", "url": "https://cogiservicesolution.org", "domain": "cogiservicesolution.org"},
+    {"name": "Healing Hands Assisted Living", "url": "https://healinghandsassistedliving.org", "domain": "healinghandsassistedliving.org"},
+    {"name": "Member Staffing", "url": "https://memberstaffing.com", "domain": "memberstaffing.com"},
+    {"name": "Eserick Wellness", "url": "https://eserickprimarycare.com", "domain": "eserickprimarycare.com"},
+    {"name": "Shalom Global Medical Missions", "url": "https://shalomglobalmedicalmission.org", "domain": "shalomglobalmedicalmission.org"},
+    {"name": "Damola Tolulope Hospital", "url": "https://damolatolulopehospital.org", "domain": "damolatolulopehospital.org"},
+    {"name": "Allotropes", "url": "https://www.allotropesconsulting.com", "domain": "allotropesconsulting.com"},
+    {"name": "Evergreen and Compassionate Home Care", "url": "https://ecompassionatecare.com", "domain": "ecompassionatecare.com"},
+    {"name": "TraceWorka", "url": "https://traceworka.ng", "domain": "traceworka.ng"},
+    {"name": "TechTrace", "url": "https://techtracenigeria.com.ng", "domain": "techtracenigeria.com.ng"},
+    {"name": "Platinum Sapphire", "url": "https://platinumsapphireautogas.com", "domain": "platinumsapphireautogas.com"},
+    {"name": "Nicodemus", "url": "https://nicodemusmissionsinternational.org", "domain": "nicodemusmissionsinternational.org"},
+    {"name": "Healing Hands", "url": "https://healinghandsathome.org", "domain": "healinghandsathome.org"},
+    {"name": "Amazing Love", "url": "https://amazinglovehomehealth.com", "domain": "amazinglovehomehealth.com"},
+    {"name": "Skye Legend Services", "url": "https://skylegendservices.co.uk", "domain": "skylegendservices.co.uk"},
+]
+
+# ---------------------------------------------------------------------------
+# Thresholds / behaviour (overridable via environment variables)
+# ---------------------------------------------------------------------------
+# A response slower than this (seconds) is flagged as "slow" in reports.
+SLOW_RESPONSE_THRESHOLD = float(os.getenv("SLOW_RESPONSE_THRESHOLD", "3.0"))
+
+# HTTP request timeout (seconds).
+HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "10"))
+
+# A domain/SSL cert expiring within this many days is called out in the
+# daily report (and highlighted in red).
+EXPIRY_WARNING_DAYS = int(os.getenv("EXPIRY_WARNING_DAYS", "7"))
+
+# Day of week the weekly summary report goes out. 0 = Monday ... 6 = Sunday.
+WEEKLY_REPORT_DAY = int(os.getenv("WEEKLY_REPORT_DAY", "6"))  # default: Sunday
+
+# ---------------------------------------------------------------------------
+# Email / SMTP settings — all read from environment variables so no
+# secrets live in source control.
+# ---------------------------------------------------------------------------
+SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "akintoyepeterpemmanuel@gmail.com")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # Gmail "App Password"
+EMAIL_FROM = os.getenv("EMAIL_FROM", "akintoyepeterpemmanuel@gmail.com")
+EMAIL_TO = os.getenv("EMAIL_TO", "appeimisic@gmail.com")
+
+
+# ---------------------------------------------------------------------------
+# Storage
+# ---------------------------------------------------------------------------
+# Defaults to local PostgreSQL database 'site_monitor'.
+# Can be overridden via DATABASE_URL environment variable.
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2:///site_monitor")
+

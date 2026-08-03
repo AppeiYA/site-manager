@@ -1,0 +1,28 @@
+# Environment variables and secrets
+.env
+.env.local
+
+# Python virtual environment
+venv/
+env/
+ENV/
+
+# Python cache & build files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# SQLite & local DB data
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# PDF Reports output (keep directory structure if needed, ignore generated PDFs)
+reports/*.pdf
+
+# IDE and OS settings
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: site-monitor-dashboard
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: AUTO_SEND_EMAIL
+        value: "1"
+      - key: DAILY_RUN_HOUR_UTC
+        value: "20"
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+
+databases:
+  - name: site_monitor_db
+    plan: free
