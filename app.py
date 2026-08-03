@@ -182,7 +182,12 @@ def get_dashboard(request: Request):
 @app.get("/api/status")
 def get_status():
     jobs = scheduler.get_jobs()
-    next_run = jobs[0].next_run_time.isoformat() if jobs else None
+    next_run = None
+    if jobs:
+        nr = getattr(jobs[0], "next_run_time", None)
+        if nr:
+            next_run = nr.isoformat()
+
     
     results = runtime_state["current_results"]
     total = len(results)

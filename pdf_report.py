@@ -31,28 +31,45 @@ def _ordinal_plain(n: int) -> str:
     return f"{n}{suffix}"
 
 
-def _fmt_ssl_date(dt: datetime | None) -> str:
+def _fmt_ssl_date(dt: datetime | str | None) -> str:
     if dt is None:
         return "Unknown"
-    # Format e.g.: "3 September, 2026"
-    return dt.strftime("%-d %B, %Y") if hasattr(dt, 'strftime') else str(dt)
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return dt
+    return dt.strftime("%d %B, %Y")
 
 
-def _fmt_domain_date(dt: datetime | None) -> str:
+
+
+def _fmt_domain_date(dt: datetime | str | None) -> str:
     if dt is None:
         return "Unknown"
-    # Format e.g.: "Wednesday, 12th of May, 2027"
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return dt
     day_str = _ordinal_plain(dt.day)
     return f"{dt.strftime('%A')}, {day_str} of {dt.strftime('%B, %Y')}"
 
 
-def _days_until(dt: datetime | None) -> int | None:
+
+def _days_until(dt: datetime | str | None) -> int | None:
     if dt is None:
         return None
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return None
     now = datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return (dt - now).days
+
 
 
 def generate_pdf_report(
