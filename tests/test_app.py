@@ -149,3 +149,30 @@ def test_pdf_generation_direct():
     assert os.path.getsize(res_path) > 1000
     if os.path.exists(res_path):
         os.remove(res_path)
+
+
+def test_html_report_building_dict_and_object():
+    """Verify that build_daily_report_html and build_weekly_report_html accept dicts without AttributeError."""
+    import report
+    sample_dicts = [
+        {
+            "site_name": "Adeajala Ministries",
+            "url": "https://adeajalaministries.org",
+            "is_up": True,
+            "error_message": None,
+            "response_time_ms": 350.0,
+            "ssl_expiry": "2027-01-01",
+            "domain_expiry": "2027-06-01",
+            "override_threat": None,
+            "is_bot_defender": False
+        }
+    ]
+
+    daily_html = report.build_daily_report_html(sample_dicts)
+    assert "Daily Website Monitoring Report" in daily_html
+    assert "Adeajala Ministries" in daily_html
+
+    weekly_html = report.build_weekly_report_html(sample_dicts)
+    assert "Weekly Website Monitoring Summary" in weekly_html
+    assert "Adeajala Ministries" in weekly_html
+
