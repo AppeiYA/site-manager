@@ -62,7 +62,8 @@ WEEKLY_REPORT_DAY = int(os.getenv("WEEKLY_REPORT_DAY", "6"))  # default: Sunday
 # secrets live in source control.
 # ---------------------------------------------------------------------------
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_PORT = int(os.getenv("SMTP_PORT", "465"))
+
 SMTP_USERNAME = os.getenv("SMTP_USERNAME", "akintoyepeterpemmanuel@gmail.com")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # Gmail "App Password"
 EMAIL_FROM = os.getenv("EMAIL_FROM", "akintoyepeterpemmanuel@gmail.com")

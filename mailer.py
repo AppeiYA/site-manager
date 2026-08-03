@@ -2,8 +2,8 @@
 mailer.py
 ---------
 Thin wrapper around smtplib to send an HTML email.
-Features dual-stack IPv4/IPv6 socket resolution to prevent 
-'[Errno 101] Network is unreachable' errors on hosts/clouds without IPv6 gateways.
+Features dual-stack IPv4/IPv6 socket resolution and automatic Port 465 (SSL) fallback
+to bypass cloud host (Render/AWS) firewall blocks on port 587.
 
 Gmail note: enable 2-Step Verification on the sending account, then create an
 "App Password" (Google Account -> Security -> App passwords) and use that as SMTP_PASSWORD.
@@ -13,11 +13,14 @@ import os
 import socket
 import ssl
 import smtplib
+import logging
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 import config
+
+logger = logging.getLogger("site_monitor_mailer")
 
 
 def _connect_socket(host: str, port: int, timeout: float = 15.0) -> socket.socket:
@@ -68,7 +71,20 @@ class RobustSMTP_SSL(smtplib.SMTP_SSL):
     """SMTP_SSL client using robust dual-stack IPv4 socket fallback."""
     def _get_socket(self, host, port, timeout):
         new_socket = _connect_socket(host, port, timeout)
-        return self.context.wrap_socket(new_socket, server_hostname=self._host)
+        ctx = self.context or ssl.create_default_context()
+        return ctx.wrap_socket(new_socket, server_hostname=self._host)
+
+
+def _send_with_port(config_port: int, host: str, user: str, pwd: str, from_addr: str, to_addr: str, msg: MIMEMultipart):
+    if config_port == 465:
+        with RobustSMTP_SSL(host, config_port, timeout=config.HTTP_TIMEOUT) as server:
+            server.login(user, pwd)
+            server.sendmail(from_addr, [to_addr], msg.as_string())
+    else:
+        with RobustSMTP(host, config_port, timeout=config.HTTP_TIMEOUT) as server:
+            server.starttls()
+            server.login(user, pwd)
+            server.sendmail(from_addr, [to_addr], msg.as_string())
 
 
 def send_email(
@@ -97,13 +113,19 @@ def send_email(
         part['Content-Disposition'] = f'attachment; filename="{filename}"'
         msg.attach(part)
 
-    # Use SSL for port 465, or STARTTLS for port 587/other
-    if config.SMTP_PORT == 465:
-        with RobustSMTP_SSL(config.SMTP_HOST, config.SMTP_PORT, timeout=config.HTTP_TIMEOUT) as server:
-            server.login(config.SMTP_USERNAME, config.SMTP_PASSWORD)
-            server.sendmail(config.EMAIL_FROM, [to_addr], msg.as_string())
-    else:
-        with RobustSMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=config.HTTP_TIMEOUT) as server:
-            server.starttls()
-            server.login(config.SMTP_USERNAME, config.SMTP_PASSWORD)
-            server.sendmail(config.EMAIL_FROM, [to_addr], msg.as_string())
+    # Attempt configured port (e.g. 465 or 587)
+    target_port = config.SMTP_PORT
+    try:
+        _send_with_port(target_port, config.SMTP_HOST, config.SMTP_USERNAME, config.SMTP_PASSWORD, config.EMAIL_FROM, to_addr, msg)
+    except Exception as first_err:
+        # Render & Cloud providers block outbound 587 by default; fallback to 465 SSL
+        if target_port != 465:
+            logger.warning(f"Primary SMTP port {target_port} failed ({first_err}). Attempting fallback to Port 465 (SSL)...")
+            try:
+                _send_with_port(465, config.SMTP_HOST, config.SMTP_USERNAME, config.SMTP_PASSWORD, config.EMAIL_FROM, to_addr, msg)
+                logger.info("Email successfully dispatched via fallback Port 465 (SSL)!")
+                return
+            except Exception as fallback_err:
+                raise RuntimeError(f"SMTP dispatch failed on port {target_port} ({first_err}) and fallback port 465 ({fallback_err})")
+        else:
+            raise first_err
