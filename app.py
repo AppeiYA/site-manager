@@ -299,9 +299,13 @@ def send_email_report(req: SendEmailRequest):
         db.save_report_history(report_type, recipient, pdf_path, "SENT")
         return {"status": "success", "message": f"{report_type} report email successfully sent to {recipient}!"}
     except Exception as e:
-        logger.error(f"Failed to send email: {e}")
+        logger.error(f"Failed to send email: {e}", exc_info=True)
         db.save_report_history(report_type, recipient, pdf_path, "FAILED")
-        raise HTTPException(status_code=500, detail=f"Failed to send email: {str(e)}")
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "message": f"Failed to send email: {str(e)}"}
+        )
+
 
 @app.get("/api/reports/history")
 def get_report_history():

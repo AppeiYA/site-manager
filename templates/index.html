@@ -911,16 +911,24 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ report_type: type })
                 });
-                const data = await res.json();
-                if (res.ok) {
-                    showToast(data.message);
+                const text = await res.text();
+                let data;
+                try {
+                    data = JSON.parse(text);
+                } catch(e) {
+                    data = { message: text || "Unexpected response from server" };
+                }
+
+                if (res.ok && data.status !== "error") {
+                    showToast(data.message || `${type} report email sent successfully!`);
                 } else {
-                    alert("Error: " + data.detail);
+                    alert("Failed to send email:\n\n" + (data.message || data.detail || text));
                 }
             } catch (err) {
-                alert("Failed to send email: " + err);
+                alert("Network / request error: " + err.message);
             }
         }
+
 
         function showToast(msg) {
             const toast = document.getElementById('toast');
