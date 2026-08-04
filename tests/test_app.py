@@ -176,3 +176,62 @@ def test_html_report_building_dict_and_object():
     assert "Weekly Website Monitoring Summary" in weekly_html
     assert "Adeajala Ministries" in weekly_html
 
+
+def test_oauth_status_and_db_token_saving(client):
+    """Verify that OAuth status endpoint and token DB persistence function work as expected."""
+    # 1. Save dummy token
+    db.save_oauth_tokens(
+        access_token="test_access_token",
+        refresh_token="test_refresh_token",
+        expires_in=3600,
+        user_email="test_user@gmail.com"
+    )
+
+    tokens = db.get_oauth_tokens()
+    assert tokens is not None
+    assert tokens["access_token"] == "test_access_token"
+    assert tokens["refresh_token"] == "test_refresh_token"
+    assert tokens["user_email"] == "test_user@gmail.com"
+
+    # 2. Check /api/oauth/status API
+    response = client.get("/api/oauth/status")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["registered"] is True
+    assert data["user_email"] == "test_user@gmail.com"
+
+
+def test_add_and_delete_website_api(client):
+    """Verify POST /api/sites, GET /api/sites, and DELETE /api/sites/{id} APIs."""
+    # 1. Add site
+    new_site_payload = {
+        "name": "Test Company Portal",
+        "url": "https://testcompanyportal123.com",
+        "domain": "testcompanyportal123.com"
+    }
+    add_res = client.post("/api/sites", json=new_site_payload)
+    assert add_res.status_code == 200
+    add_data = add_res.json()
+    assert add_data["status"] == "success"
+    site_info = add_data["site"]
+    site_id = site_info["id"]
+    assert site_info["name"] == "Test Company Portal"
+
+    # 2. List sites
+    list_res = client.get("/api/sites")
+    assert list_res.status_code == 200
+    sites = list_res.json()["sites"]
+    assert any(s["id"] == site_id for s in sites)
+
+    # 3. Delete site
+    del_res = client.delete(f"/api/sites/{site_id}")
+    assert del_res.status_code == 200
+    assert del_res.json()["status"] == "success"
+
+    # 4. Verify site is removed
+    list_res2 = client.get("/api/sites")
+    sites2 = list_res2.json()["sites"]
+    assert not any(s["id"] == site_id for s in sites2)
+
+
+

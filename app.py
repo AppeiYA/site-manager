@@ -9,11 +9,13 @@ and background automated scheduling for Render deployment.
 import os
 import sys
 import logging
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional, List
 
+import requests
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Body
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -25,6 +27,7 @@ import mailer
 import report
 from checks import run_all_checks
 from pdf_report import generate_pdf_report
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("site_monitor_gui")
@@ -135,7 +138,18 @@ def format_results(raw_results):
         
         # Apply runtime override if present
         url = item.get("url")
+        if "id" not in item or not item["id"]:
+            try:
+                all_sites = db.get_all_sites()
+                for s in all_sites:
+                    if s["url"] == url:
+                        item["id"] = s["id"]
+                        break
+            except Exception:
+                pass
+
         if url in runtime_state["overrides"]:
+
             ov = runtime_state["overrides"][url]
             item["override_threat"] = ov.get("override_threat")
             if ov.get("is_up") is not None:
@@ -159,6 +173,11 @@ def format_results(raw_results):
     return formatted
 
 # --- API Models --------------------------------------------------------------
+class AddSiteRequest(BaseModel):
+    name: str
+    url: str
+    domain: Optional[str] = None
+
 class OverrideRequest(BaseModel):
     url: str
     override_threat: Optional[str] = None
@@ -168,6 +187,7 @@ class OverrideRequest(BaseModel):
 class SendEmailRequest(BaseModel):
     report_type: str = "Daily"  # Daily or Weekly
     recipient: Optional[str] = None
+
 
 # --- Routes ------------------------------------------------------------------
 
@@ -230,8 +250,40 @@ def run_check_worker():
     finally:
         runtime_state["is_checking"] = False
 
+@app.post("/api/sites")
+def add_new_site(req: AddSiteRequest, background_tasks: BackgroundTasks):
+    """Add a new website to the monitoring list and immediately trigger a background check."""
+    try:
+        new_site = db.add_site(name=req.name, url=req.url, domain=req.domain)
+        # Trigger background check run so the new site immediately appears with status in dashboard
+        if not runtime_state["is_checking"]:
+            background_tasks.add_task(run_check_worker)
+        return {"status": "success", "message": f"Successfully registered '{new_site['name']}'!", "site": new_site}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"Error adding new site: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to add site: {str(e)}")
+
+
+@app.get("/api/sites")
+def list_sites():
+    """Retrieve all monitored websites."""
+    return {"sites": db.get_all_sites()}
+
+
+@app.delete("/api/sites/{site_id}")
+def remove_site(site_id: int):
+    """Remove a website from monitoring."""
+    success = db.delete_site(site_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Site not found.")
+    return {"status": "success", "message": "Site removed from monitoring list."}
+
+
 @app.post("/api/run-check")
 def trigger_manual_check(background_tasks: BackgroundTasks):
+
     if runtime_state["is_checking"]:
         return {"status": "busy", "message": "A check run is already in progress."}
     
@@ -320,7 +372,124 @@ def get_report_history():
     except Exception as e:
         return {"history": [], "error": str(e)}
 
+
+# --- Gmail OAuth 2.0 Registration Routes -----------------------------------
+
+@app.get("/auth/google")
+def google_oauth_login(request: Request):
+    """
+    Redirects user to Google OAuth 2.0 authorization screen.
+    Includes access_type=offline and prompt=consent to ensure a Refresh Token is returned.
+    """
+    if not config.GMAIL_CLIENT_ID:
+        raise HTTPException(
+            status_code=400,
+            detail="GMAIL_CLIENT_ID is not set in Render environment variables."
+        )
+
+    redirect_uri = config.OAUTH_REDIRECT_URI
+    if not redirect_uri:
+        redirect_uri = str(request.url_for("oauth2callback"))
+
+    params = {
+        "client_id": config.GMAIL_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/userinfo.email",
+        "access_type": "offline",
+        "prompt": "consent"
+    }
+
+    url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
+    return RedirectResponse(url=url)
+
+
+@app.get("/oauth2callback")
+def oauth2callback(request: Request, code: Optional[str] = None, error: Optional[str] = None):
+    """
+    Callback endpoint for Google OAuth 2.0.
+    Exchanges authorization code for access_token & refresh_token, then stores them in the DB.
+    """
+    if error:
+        logger.error(f"Google OAuth authorization error: {error}")
+        return RedirectResponse(url=f"/?oauth_error={urllib.parse.quote(error)}")
+
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing authorization code.")
+
+    redirect_uri = config.OAUTH_REDIRECT_URI
+    if not redirect_uri:
+        redirect_uri = str(request.url_for("oauth2callback"))
+
+    token_url = "https://oauth2.googleapis.com/token"
+    token_payload = {
+        "client_id": config.GMAIL_CLIENT_ID,
+        "client_secret": config.GMAIL_CLIENT_SECRET,
+        "code": code,
+        "grant_type": "authorization_code",
+        "redirect_uri": redirect_uri,
+    }
+
+    try:
+        res = requests.post(token_url, data=token_payload, timeout=15)
+        if res.status_code != 200:
+            logger.error(f"Failed token exchange ({res.status_code}): {res.text}")
+            return RedirectResponse(url=f"/?oauth_error={urllib.parse.quote('Token exchange failed')}")
+
+        tokens = res.json()
+        access_token = tokens.get("access_token")
+        refresh_token = tokens.get("refresh_token")
+        expires_in = tokens.get("expires_in", 3600)
+
+        user_email = None
+        if access_token:
+            try:
+                user_info_res = requests.get(
+                    "https://www.googleapis.com/oauth2/v2/userinfo",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    timeout=5
+                )
+                if user_info_res.status_code == 200:
+                    user_email = user_info_res.json().get("email")
+            except Exception as e:
+                logger.warning(f"Could not fetch user email: {e}")
+
+        # Persist tokens into database so future cron runs and mail sends work automatically
+        db.save_oauth_tokens(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_in=expires_in,
+            user_email=user_email
+        )
+        logger.info(f"Gmail OAuth registration successful for {user_email or 'authenticated account'}.")
+        return RedirectResponse(url="/?oauth_success=1")
+
+    except Exception as exc:
+        logger.error(f"Exception during OAuth callback processing: {exc}")
+        return RedirectResponse(url=f"/?oauth_error={urllib.parse.quote(str(exc))}")
+
+
+@app.get("/api/oauth/status")
+def get_oauth_status():
+    """Returns the current Gmail OAuth registration status."""
+    token_data = db.get_oauth_tokens() or {}
+    has_access = bool(token_data.get("access_token"))
+    has_refresh = bool(token_data.get("refresh_token") or config.GMAIL_REFRESH_TOKEN)
+    user_email = token_data.get("user_email") or config.EMAIL_FROM
+    updated_at = token_data.get("updated_at")
+
+    is_registered = has_access or has_refresh
+
+    return {
+        "registered": is_registered,
+        "user_email": user_email if is_registered else None,
+        "updated_at": updated_at.strftime("%Y-%m-%d %H:%M:%S UTC") if updated_at else None,
+        "has_client_id": bool(config.GMAIL_CLIENT_ID)
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run("app:app", host="0.0.0.0", port=port, reload=True)
+

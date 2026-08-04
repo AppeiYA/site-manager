@@ -69,6 +69,12 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # Gmail "App Password"
 EMAIL_FROM = os.getenv("EMAIL_FROM", "akintoyepeterpemmanuel@gmail.com")
 EMAIL_TO = os.getenv("EMAIL_TO", "appeimisic@gmail.com")
 
+# Gmail API OAuth 2.0 Settings
+GMAIL_CLIENT_ID = os.getenv("GMAIL_CLIENT_ID", "")
+GMAIL_CLIENT_SECRET = os.getenv("GMAIL_CLIENT_SECRET", "")
+GMAIL_REFRESH_TOKEN = os.getenv("GMAIL_REFRESH_TOKEN", "")
+OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "https://site-manager-wdoa.onrender.com/oauth2callback")
+
 
 # ---------------------------------------------------------------------------
 # Storage
@@ -76,4 +82,5 @@ EMAIL_TO = os.getenv("EMAIL_TO", "appeimisic@gmail.com")
 # Defaults to local PostgreSQL database 'site_monitor'.
 # Can be overridden via DATABASE_URL environment variable.
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2:///site_monitor")
+
 

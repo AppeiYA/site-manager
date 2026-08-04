@@ -561,6 +561,11 @@
                     <div class="status-dot"></div>
                     <span>System Active</span>
                 </div>
+                <div id="oauthStatusBadge" class="meta-box" style="cursor: pointer; transition: all 0.2s;" onclick="checkOAuthLogin()">
+                    <i class="fa-brands fa-google" style="margin-right: 4px; color: var(--accent-blue);"></i>
+                    <span>Gmail OAuth: </span>
+                    <strong id="oauthStatusText">Checking...</strong>
+                </div>
                 <div class="meta-box">
                     <span>Target Email: </span>
                     <strong id="recipientDisplay">{{ email_to }}</strong>
@@ -615,6 +620,9 @@
         <!-- Action Toolbar -->
         <div class="toolbar">
             <div class="button-group">
+                <button class="btn btn-primary" id="btnAddSite" onclick="openAddSiteModal()" style="background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue)); border: none; box-shadow: 0 0 15px rgba(6, 182, 212, 0.3);">
+                    <i class="fa-solid fa-plus"></i> Add Website
+                </button>
                 <button class="btn btn-primary" id="btnRunCheck" onclick="runCheck()">
                     <i class="fa-solid fa-rotate-right"></i> Run Check Now
                 </button>
@@ -669,6 +677,36 @@
                     </tbody>
                 </table>
             </div>
+        </div>
+    </div>
+
+    <!-- Add Website Modal -->
+    <div class="modal-overlay" id="addSiteModal">
+        <div class="modal" style="max-width: 520px;">
+            <div class="modal-header">
+                <h3><i class="fa-solid fa-globe" style="color: var(--accent-cyan);"></i> Add New Website to Monitor</h3>
+                <button class="close-btn" onclick="closeAddSiteModal()">&times;</button>
+            </div>
+            <form id="addSiteForm" onsubmit="submitAddSite(event)">
+                <div class="form-group">
+                    <label for="newSiteName">Website / Business Name <span style="color: var(--accent-rose);">*</span></label>
+                    <input type="text" id="newSiteName" required placeholder="e.g. Acme Corporation Portal">
+                </div>
+                <div class="form-group">
+                    <label for="newSiteUrl">Full Website URL <span style="color: var(--accent-rose);">*</span></label>
+                    <input type="text" id="newSiteUrl" required placeholder="e.g. https://acmecorp.com">
+                </div>
+                <div class="form-group">
+                    <label for="newSiteDomain">Domain Name (Optional for WHOIS check)</label>
+                    <input type="text" id="newSiteDomain" placeholder="e.g. acmecorp.com (Auto-extracted if left empty)">
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 0.8rem; margin-top: 1.5rem;">
+                    <button type="button" class="btn btn-secondary" onclick="closeAddSiteModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="btnSubmitAddSite" style="background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue));">
+                        <i class="fa-solid fa-plus"></i> Register & Run Check
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 
@@ -814,9 +852,12 @@
                         <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${site.ssl_expiry || 'Valid'}</span></td>
                         <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${site.domain_expiry || 'Registered'}</span></td>
                         <td style="max-width: 250px; font-size: 0.85rem; color: var(--text-secondary);">${threatText}</td>
-                        <td>
+                        <td style="white-space: nowrap;">
                             <button class="action-icon-btn" onclick="openOverrideModal('${encodeURIComponent(JSON.stringify(site))}')" title="Edit Override">
                                 <i class="fa-solid fa-pen"></i>
+                            </button>
+                            <button class="action-icon-btn" onclick="deleteSite(${site.id || 'null'}, '${site.site_name.replace(/'/g, "\\'")}')" title="Remove Site" style="margin-left: 4px; color: var(--accent-rose);">
+                                <i class="fa-solid fa-trash"></i>
                             </button>
                         </td>
                     </tr>
@@ -854,6 +895,75 @@
         function closeOverrideModal() {
             document.getElementById('overrideModal').classList.remove('active');
         }
+
+        function openAddSiteModal() {
+            document.getElementById('newSiteName').value = '';
+            document.getElementById('newSiteUrl').value = '';
+            document.getElementById('newSiteDomain').value = '';
+            document.getElementById('addSiteModal').classList.add('active');
+        }
+
+        function closeAddSiteModal() {
+            document.getElementById('addSiteModal').classList.remove('active');
+        }
+
+        async function submitAddSite(event) {
+            event.preventDefault();
+            const name = document.getElementById('newSiteName').value.trim();
+            const url = document.getElementById('newSiteUrl').value.trim();
+            const domain = document.getElementById('newSiteDomain').value.trim();
+
+            if (!name || !url) {
+                alert("Please fill out both Website Name and URL.");
+                return;
+            }
+
+            const btn = document.getElementById('btnSubmitAddSite');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Registering...';
+
+            try {
+                const res = await fetch('/api/sites', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, url, domain: domain || null })
+                });
+                const data = await res.json();
+                if (res.ok && data.status === "success") {
+                    closeAddSiteModal();
+                    showToast(data.message || `Added '${name}' successfully!`);
+                    fetchStatus();
+                } else {
+                    alert("Error: " + (data.detail || data.message || "Could not add website"));
+                }
+            } catch (err) {
+                alert("Network error: " + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-plus"></i> Register & Run Check';
+            }
+        }
+
+        async function deleteSite(siteId, siteName) {
+            if (!siteId) {
+                alert("Site ID not found. Try refreshing the page.");
+                return;
+            }
+            if (!confirm(`Are you sure you want to remove '${siteName}' from site monitoring?`)) return;
+            try {
+                const res = await fetch(`/api/sites/${siteId}`, { method: 'DELETE' });
+                const data = await res.json();
+                if (res.ok) {
+                    showToast(`Removed '${siteName}' from monitoring.`);
+                    fetchStatus();
+                } else {
+                    alert("Failed to delete: " + (data.detail || data.message));
+                }
+            } catch (err) {
+                alert("Network error: " + err.message);
+            }
+        }
+
 
         function onPresetChange() {
             const val = document.getElementById('overridePreset').value;
@@ -937,9 +1047,46 @@
             setTimeout(() => toast.classList.remove('active'), 3500);
         }
 
+        async function loadOAuthStatus() {
+            try {
+                const res = await fetch('/api/oauth/status');
+                const data = await res.json();
+                const badgeText = document.getElementById('oauthStatusText');
+                const badgeBox = document.getElementById('oauthStatusBadge');
+                if (data.registered) {
+                    badgeText.innerHTML = `<span style="color: var(--accent-emerald)"><i class="fa-solid fa-circle-check"></i> Registered (${data.user_email || 'Connected'})</span>`;
+                    badgeBox.title = "Gmail OAuth registration active. Click to re-authenticate if needed.";
+                } else if (data.has_client_id) {
+                    badgeText.innerHTML = `<span style="color: var(--accent-amber)"><i class="fa-solid fa-key"></i> Click to Authenticate</span>`;
+                    badgeBox.title = "Click to perform one-time Google OAuth login.";
+                } else {
+                    badgeText.innerHTML = `<span style="color: var(--text-muted)"><i class="fa-solid fa-triangle-exclamation"></i> Client ID Missing</span>`;
+                    badgeBox.title = "Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in Render environment variables.";
+                }
+            } catch (e) {
+                console.error("Error fetching OAuth status:", e);
+            }
+        }
+
+        function checkOAuthLogin() {
+            window.location.href = '/auth/google';
+        }
+
+        // Check for URL parameters after OAuth callback redirect
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.get('oauth_success')) {
+            showToast("Gmail OAuth Registration Successful!");
+            window.history.replaceState({}, document.title, window.location.pathname);
+        } else if (urlParams.get('oauth_error')) {
+            alert("OAuth Error: " + urlParams.get('oauth_error'));
+            window.history.replaceState({}, document.title, window.location.pathname);
+        }
+
         // Initial fetch & interval
         fetchStatus();
+        loadOAuthStatus();
         setInterval(fetchStatus, 10000);
+        setInterval(loadOAuthStatus, 30000);
     </script>
 </body>
 </html>

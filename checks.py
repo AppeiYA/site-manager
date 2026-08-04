@@ -120,8 +120,11 @@ def _check_single_site(site: dict) -> dict:
 
 def run_all_checks(sites: list[dict] | None = None) -> list[dict]:
     """Run HTTP + SSL + domain checks for every configured site concurrently."""
-    sites = sites or config.SITES
+    if sites is None:
+        import db
+        sites = db.get_all_sites()
     with ThreadPoolExecutor(max_workers=min(10, len(sites))) as executor:
         results = list(executor.map(_check_single_site, sites))
     return results
+
 
