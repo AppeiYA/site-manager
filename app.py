@@ -8,6 +8,12 @@ and background automated scheduling for Render deployment.
 
 import os
 import sys
+
+import time
+import hmac
+import hashlib
+import secrets
+import json
 import logging
 import urllib.parse
 from datetime import datetime, timezone
@@ -33,6 +39,98 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("site_monitor_gui")
 
 app = FastAPI(title="Site Monitor Dashboard", version="2.0")
+
+# --- Security & Session Utilities -------------------------------------------
+def create_session_token() -> str:
+    """Generate an HMAC-SHA256 signed session token containing timestamp and salt."""
+    timestamp = str(int(time.time()))
+    salt = secrets.token_hex(16)
+    payload = f"{timestamp}:{salt}"
+    sig = hmac.new(config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def verify_session_token(token: str) -> bool:
+    """Verify validity and expiration of a session token."""
+    if not token or not isinstance(token, str) or "." not in token:
+        return False
+    try:
+        payload, sig = token.rsplit(".", 1)
+        expected_sig = hmac.new(config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return False
+        timestamp_str = payload.split(":", 1)[0]
+        ts = int(timestamp_str)
+        max_age = config.SESSION_MAX_AGE_DAYS * 86400
+        if time.time() - ts > max_age:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def verify_access_pin(pin: str) -> bool:
+    """Timing-attack-safe comparison against the configured ACCESS_PIN."""
+    if not pin or not isinstance(pin, str):
+        return False
+    return hmac.compare_digest(pin.strip(), config.ACCESS_PIN)
+
+
+def is_request_authenticated(request: Request) -> bool:
+    """Check if request carries a valid session cookie, X-Access-Pin header, or Bearer PIN."""
+    # 1. Session Cookie
+    cookie_token = request.cookies.get(config.SESSION_COOKIE_NAME)
+    if cookie_token and verify_session_token(cookie_token):
+        return True
+
+    # 2. X-Access-Pin header (useful for automation, curl, test client)
+    pin_header = request.headers.get("X-Access-Pin")
+    if pin_header and verify_access_pin(pin_header):
+        return True
+
+    # 3. Authorization: Bearer <pin/token>
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if verify_access_pin(token) or verify_session_token(token):
+            return True
+
+    return False
+
+
+PUBLIC_EXACT_PATHS = {"/login", "/logout"}
+PUBLIC_PREFIXES = ("/static/", "/favicon.ico")
+
+
+@app.middleware("http")
+async def auth_gatekeeper(request: Request, call_next):
+    """Enforce strict authentication across all protected pages and API endpoints."""
+    path = request.url.path
+
+    # Public static files and auth pages
+    if path in PUBLIC_EXACT_PATHS or any(path.startswith(prefix) for prefix in PUBLIC_PREFIXES):
+        return await call_next(request)
+
+    # Google OAuth callback
+    if path == "/oauth2callback":
+        return await call_next(request)
+
+    # Enforce authentication
+    if not is_request_authenticated(request):
+        # APIs, PDF reports, and OAuth start return 401 Unauthorized JSON
+        if path.startswith("/api/") or path.startswith("/auth/"):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "status": "error",
+                    "message": "Unauthorized: Valid Access PIN required."
+                }
+            )
+        # Dashboard or web navigation redirects to login
+        return RedirectResponse(url="/login", status_code=303)
+
+    return await call_next(request)
+
 
 # Setup directories
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -190,6 +288,72 @@ class SendEmailRequest(BaseModel):
 
 
 # --- Routes ------------------------------------------------------------------
+
+@app.get("/login", response_class=HTMLResponse)
+def get_login_page(request: Request):
+    """Render the login screen, or redirect to dashboard if already authenticated."""
+    if is_request_authenticated(request):
+        return RedirectResponse(url="/", status_code=303)
+    return templates.TemplateResponse(request, "login.html", {"error": None})
+
+
+@app.post("/login")
+async def handle_login(request: Request):
+    """Validate Access PIN and issue secure session cookie."""
+    pin = None
+    content_type = request.headers.get("content-type", "")
+    is_json = "application/json" in content_type
+
+    try:
+        raw_body = await request.body()
+        if is_json:
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            pin = data.get("pin")
+        else:
+            data = urllib.parse.parse_qs(raw_body.decode("utf-8") or "")
+            pin = data.get("pin", [None])[0]
+    except Exception as exc:
+        logger.warning(f"Error parsing login request body: {exc}")
+        pin = None
+
+    if not verify_access_pin(pin or ""):
+        if is_json:
+            return JSONResponse(
+                status_code=401,
+                content={"status": "error", "message": "Invalid Access PIN. Please try again."}
+            )
+        return templates.TemplateResponse(request, "login.html", {
+            "error": "Invalid Access PIN. Please try again."
+        }, status_code=401)
+
+    token = create_session_token()
+    max_age = config.SESSION_MAX_AGE_DAYS * 86400
+
+    if is_json:
+        response = JSONResponse(content={"status": "success", "message": "Authenticated successfully."})
+    else:
+        response = RedirectResponse(url="/", status_code=303)
+
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        value=token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/"
+    )
+    return response
+
+
+@app.get("/logout")
+@app.post("/logout")
+def handle_logout():
+    """Clear session cookie and redirect to login screen."""
+    response = RedirectResponse(url="/login", status_code=303)
+    response.delete_cookie(config.SESSION_COOKIE_NAME, path="/")
+    return response
+
 
 @app.get("/", response_class=HTMLResponse)
 def get_dashboard(request: Request):
