@@ -84,3 +84,14 @@ OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "https://site-manager-wdoa.
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2:///site_monitor")
 
 
+# ---------------------------------------------------------------------------
+# Authentication & Security
+# ---------------------------------------------------------------------------
+# PIN required to access the dashboard and execute actions (e.g. sending email)
+ACCESS_PIN = os.getenv("ACCESS_PIN", "TraceWorKa1234$")
+SECRET_KEY = os.getenv("SECRET_KEY", "site-monitor-secure-salt-key-default")
+SESSION_COOKIE_NAME = "site_monitor_session"
+SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "7"))
+
+
+

@@ -8,6 +8,9 @@ The three checks required by the assignment:
 3. check_domain -> when does the domain registration expire? (WHOIS)
 """
 
+import json
+import html
+import re
 import socket
 import ssl
 import time
@@ -20,9 +23,12 @@ import whois  # pip package: python-whois
 
 import config
 
+logger = logging.getLogger("site_monitor_checks")
+
 # Silence noisy socket error logging from python-whois library
 logging.getLogger("whois").setLevel(logging.CRITICAL)
 logging.getLogger("whois.whois").setLevel(logging.CRITICAL)
+
 
 
 
@@ -88,22 +94,139 @@ def _first(value):
     return value
 
 
-def check_domain(domain: str) -> dict:
-    """Return the domain registration expiry date via WHOIS."""
-    old_timeout = socket.getdefaulttimeout()
+def _parse_iso_datetime(date_str: str) -> datetime | None:
+    if not date_str or not isinstance(date_str, str):
+        return None
     try:
-        socket.setdefaulttimeout(config.HTTP_TIMEOUT)
-        w = whois.whois(domain)
-        expiry = _first(w.expiration_date)
+        clean = date_str.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(clean)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _check_domain_rdap(domain: str) -> datetime | None:
+    """Query authoritative RDAP endpoints over HTTPS (port 443)."""
+    headers = {
+        "Accept": "application/rdap+json, application/json",
+        "User-Agent": (
+            "Mozilla/5.0 (compatible; SiteMonitorBot/2.0; "
+            "+https://traceworka.ng/monitor)"
+        ),
+    }
+
+    # 1. Nigerian domains (.ng, .com.ng, .org.ng, etc.)
+    if domain.endswith(".ng"):
+        # NiRA authoritative RDAP endpoint
+        try:
+            resp = requests.get(
+                f"https://whois.nic.net.ng/domain/{domain}",
+                headers=headers,
+                timeout=min(8.0, config.HTTP_TIMEOUT),
+            )
+            if resp.status_code == 200:
+                events = resp.json().get("events", [])
+                for ev in events:
+                    if ev.get("eventAction") in ("expiration", "registrar expiration"):
+                        parsed = _parse_iso_datetime(ev.get("eventDate"))
+                        if parsed:
+                            return parsed
+        except Exception as exc:
+            logger.debug("NiRA RDAP request failed for %s: %s", domain, exc)
+
+        # Fallback to NiRA web WHOIS portal
+        try:
+            resp = requests.get(
+                f"https://whois.net.ng/whois?domain={domain}",
+                headers=headers,
+                timeout=min(8.0, config.HTTP_TIMEOUT),
+            )
+            pre_matches = re.findall(r"<pre[^>]*>(.*?)</pre>", resp.text, re.DOTALL | re.IGNORECASE)
+            if pre_matches:
+                data = json.loads(html.unescape(pre_matches[0]))
+                events = data.get("events", [])
+                for ev in events:
+                    if ev.get("eventAction") in ("expiration", "registrar expiration"):
+                        parsed = _parse_iso_datetime(ev.get("eventDate"))
+                        if parsed:
+                            return parsed
+        except Exception as exc:
+            logger.debug("whois.net.ng fallback failed for %s: %s", domain, exc)
+
+        return None
+
+    # 2. Global domains (.com, .org, .net, .co.uk, etc.) via IANA RDAP bootstrap proxy
+    try:
+        resp = requests.get(
+            f"https://rdap.org/domain/{domain}",
+            headers=headers,
+            timeout=min(8.0, config.HTTP_TIMEOUT),
+            allow_redirects=True,
+        )
+        if resp.status_code == 200:
+            events = resp.json().get("events", [])
+            for ev in events:
+                if ev.get("eventAction") in ("expiration", "registrar expiration"):
+                    parsed = _parse_iso_datetime(ev.get("eventDate"))
+                    if parsed:
+                        return parsed
+    except Exception as exc:
+        logger.debug("rdap.org lookup failed for %s: %s", domain, exc)
+
+    return None
+
+
+def _check_domain_whois(domain: str) -> datetime | None:
+    """Fallback query via WHOIS protocol (port 43)."""
+    # Specific handling for UK domains (python-whois lacks builtin .uk map)
+    if domain.endswith(".uk"):
+        try:
+            client = whois.NICClient()
+            text = client.whois(domain, "whois.nic.uk", 0, timeout=int(config.HTTP_TIMEOUT))
+            if text:
+                entry = whois.WhoisEntry.load(domain, text)
+                expiry = _first(entry.expiration_date)
+                if expiry:
+                    return expiry
+        except Exception as exc:
+            logger.debug("whois.nic.uk lookup failed for %s: %s", domain, exc)
+
+    # General python-whois fallback
+    try:
+        w = whois.whois(domain, timeout=int(config.HTTP_TIMEOUT))
+        return _first(w.expiration_date)
+    except Exception as exc:
+        logger.debug("python-whois lookup failed for %s: %s", domain, exc)
+        return None
+
+
+def check_domain(domain: str) -> dict:
+    """Return the domain registration expiry date via resilient RDAP with WHOIS fallback."""
+    clean_domain = domain.strip().lower()
+    if "://" in clean_domain:
+        clean_domain = urlparse(clean_domain).hostname or clean_domain
+    clean_domain = clean_domain.split("/")[0].strip()
+
+    try:
+        # Tier 1: Authoritative HTTPS RDAP (port 443 - bypasses port 43 firewall / throttling)
+        expiry = _check_domain_rdap(clean_domain)
+
+        # Tier 2: WHOIS Fallback (port 43)
         if expiry is None:
-            return {"domain_expiry": None, "domain_error": "No expiration_date in WHOIS response"}
+            expiry = _check_domain_whois(clean_domain)
+
+        if expiry is None:
+            return {"domain_expiry": None, "domain_error": "No expiration date in RDAP or WHOIS response"}
+
         if expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)
+
         return {"domain_expiry": expiry, "domain_error": None}
     except Exception as exc:
         return {"domain_expiry": None, "domain_error": f"{exc.__class__.__name__}: {exc}"[:200]}
-    finally:
-        socket.setdefaulttimeout(old_timeout)
+
 
 
 
