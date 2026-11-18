@@ -618,6 +618,114 @@
         transform: translateY(0);
         opacity: 1;
       }
+
+      /* --- Assessment Matrix --- */
+      .assessment-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border-glass);
+        border-radius: 18px;
+        padding: 1.5rem;
+        margin-top: 2rem;
+        backdrop-filter: blur(12px);
+      }
+      .assessment-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(285px, 1fr));
+        gap: 1rem;
+      }
+      .assessment-item {
+        background: rgba(10, 16, 29, 0.65);
+        border: 1px solid var(--border-glass);
+        border-radius: 14px;
+        padding: 1rem 1.1rem;
+        transition:
+          border-color 0.2s ease,
+          transform 0.2s ease;
+      }
+      .assessment-item:hover {
+        border-color: var(--border-glow);
+        transform: translateY(-2px);
+      }
+      .assessment-item-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 0.75rem;
+        margin-bottom: 0.75rem;
+      }
+      .assessment-site-name {
+        font-weight: 600;
+        font-size: 0.95rem;
+        color: var(--text-primary);
+      }
+      .assessment-meta {
+        font-size: 0.72rem;
+        color: var(--text-muted);
+        margin-top: 0.2rem;
+      }
+      .assessment-score {
+        font-family: "Outfit", sans-serif;
+        font-size: 1.6rem;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      .assessment-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        border-radius: 999px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        padding: 0.22rem 0.55rem;
+        margin-top: 0.35rem;
+        text-transform: uppercase;
+      }
+      .assessment-bars {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.45rem 0.85rem;
+        margin-top: 0.75rem;
+      }
+      .assessment-bar-label {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.68rem;
+        color: var(--text-muted);
+        margin-bottom: 0.2rem;
+      }
+      .assessment-bar-track {
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.15);
+        overflow: hidden;
+      }
+      .assessment-bar-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent-cyan), var(--accent-blue));
+      }
+      .assessment-findings {
+        border-top: 1px solid var(--border-glass);
+        margin-top: 0.85rem;
+        padding-top: 0.65rem;
+        font-size: 0.73rem;
+        color: var(--text-secondary);
+      }
+      .assessment-finding-row {
+        display: flex;
+        gap: 0.45rem;
+        margin-top: 0.35rem;
+        line-height: 1.35;
+      }
+      .severity-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: 0 0 7px;
+        margin-top: 0.28rem;
+      }
     </style>
   </head>
   <body>
@@ -814,6 +922,42 @@
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Comprehensive Health & Security Assessments -->
+      <div class="assessment-card">
+        <div class="table-header" style="margin-bottom: 1rem">
+          <div>
+            <h3>
+              <i
+                class="fa-solid fa-shield-halved"
+                style="color: var(--accent-cyan); margin-right: 6px"
+              ></i>
+              Health, Performance &amp; Security Assessments
+            </h3>
+            <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px">
+              Availability, Core Web Vitals, DNS/email security, TLS,
+              technology fingerprinting and multi-engine threat intelligence.
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap">
+            <button class="btn btn-secondary" onclick="fetchAssessments()">
+              <i class="fa-solid fa-rotate"></i> Refresh
+            </button>
+            <button
+              class="btn btn-emerald"
+              id="btnRunAssessments"
+              onclick="runAssessments()"
+            >
+              <i class="fa-solid fa-shield-virus"></i> Run Assessments
+            </button>
+          </div>
+        </div>
+        <div id="assessmentGrid" class="assessment-grid">
+          <p style="color: var(--text-muted); font-size: 0.85rem">
+            Loading assessment data...
+          </p>
         </div>
       </div>
     </div>
@@ -1388,10 +1532,171 @@
         );
       }
 
+      // --- Comprehensive Health & Security Assessments ---------------------
+      let assessmentData = [];
+
+      function escapeAssessmentHtml(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      function assessmentStatusColor(status) {
+        const normalized = String(status || "unknown").toLowerCase();
+        if (normalized === "healthy") return "var(--accent-emerald)";
+        if (normalized === "warning") return "var(--accent-amber)";
+        if (normalized === "critical" || normalized === "failed")
+          return "var(--accent-rose)";
+        return "var(--text-muted)";
+      }
+
+      function severityColor(severity) {
+        const normalized = String(severity || "info").toLowerCase();
+        if (normalized === "critical" || normalized === "high")
+          return "var(--accent-rose)";
+        if (normalized === "medium") return "var(--accent-amber)";
+        if (normalized === "low") return "#eab308";
+        return "var(--accent-cyan)";
+      }
+
+      function assessmentBar(label, score) {
+        const hasScore = score !== null && score !== undefined;
+        const numeric = hasScore ? Math.max(0, Math.min(100, Number(score))) : 0;
+        return `
+          <div>
+            <div class="assessment-bar-label">
+              <span>${escapeAssessmentHtml(label)}</span>
+              <span>${hasScore ? numeric : "N/A"}</span>
+            </div>
+            <div class="assessment-bar-track">
+              <div class="assessment-bar-fill" style="width: ${numeric}%"></div>
+            </div>
+          </div>`;
+      }
+
+      function renderAssessments() {
+        const grid = document.getElementById("assessmentGrid");
+        if (!grid) return;
+
+        if (!assessmentData.length) {
+          grid.innerHTML = `<p style="color: var(--text-muted); font-size: 0.85rem;">No assessments recorded yet. Click <b>Run Assessments</b> to generate the first snapshot.</p>`;
+          return;
+        }
+
+        grid.innerHTML = assessmentData
+          .map((assessment) => {
+            const status = String(
+              assessment.overall_status || "unknown",
+            ).toUpperCase();
+            const statusColor = assessmentStatusColor(status);
+            const score =
+              assessment.overall_score !== null &&
+              assessment.overall_score !== undefined
+                ? Number(assessment.overall_score).toFixed(1)
+                : "N/A";
+            const findings = Array.isArray(assessment.findings)
+              ? assessment.findings
+              : [];
+            const topFindings = findings
+              .slice(0, 3)
+              .map(
+                (finding) => `
+                    <div class="assessment-finding-row">
+                      <span class="severity-dot" style="background: ${severityColor(finding.severity)}"></span>
+                      <span>${escapeAssessmentHtml(finding.description || "Finding")}</span>
+                    </div>`,
+              )
+              .join("");
+            const malware = String(
+              assessment.malware_status || "not assessed",
+            ).toUpperCase();
+            const timestamp = assessment.timestamp
+              ? new Date(assessment.timestamp).toLocaleString()
+              : "Never";
+
+            return `
+              <div class="assessment-item">
+                <div class="assessment-item-header">
+                  <div>
+                    <div class="assessment-site-name">${escapeAssessmentHtml(assessment.site_name)}</div>
+                    <div class="assessment-meta">${escapeAssessmentHtml(assessment.domain || assessment.url)} · ${escapeAssessmentHtml(timestamp)}</div>
+                  </div>
+                  <div style="text-align: right;">
+                    <div class="assessment-score" style="color: ${statusColor};">${score}</div>
+                    <span class="assessment-status" style="color: ${statusColor}; background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.25);">
+                      <i class="fa-solid fa-circle" style="font-size: 0.45rem;"></i> ${escapeAssessmentHtml(status)}
+                    </span>
+                  </div>
+                </div>
+                <div class="assessment-bars">
+                  ${assessmentBar("Performance", assessment.performance_score)}
+                  ${assessmentBar("Security", assessment.security_score)}
+                  ${assessmentBar("DNS", assessment.dns_score)}
+                  ${assessmentBar("SSL/TLS", assessment.ssl_score)}
+                </div>
+                <div class="assessment-findings">
+                  <div style="display: flex; justify-content: space-between; gap: 0.5rem;">
+                    <span><i class="fa-solid fa-bug"></i> ${findings.length} finding${findings.length === 1 ? "" : "s"}</span>
+                    <span style="color: ${assessmentStatusColor(malware.toLowerCase())};">Threat: ${escapeAssessmentHtml(malware)}</span>
+                  </div>
+                  ${topFindings}
+                  ${findings.length > 3 ? `<div class="assessment-finding-row" style="color: var(--text-muted);">+${findings.length - 3} more finding(s)</div>` : ""}
+                </div>
+              </div>`;
+          })
+          .join("");
+      }
+
+      async function fetchAssessments() {
+        try {
+          const res = await fetch("/api/assessments");
+          const data = await res.json();
+          assessmentData = data.assessments || [];
+          renderAssessments();
+        } catch (err) {
+          console.error("Error fetching assessments:", err);
+        }
+      }
+
+      async function runAssessments() {
+        const btn = document.getElementById("btnRunAssessments");
+        if (!btn) return;
+        const originalHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Assessing...`;
+        try {
+          const res = await fetch("/api/assessments/run", { method: "POST" });
+          const data = await res.json();
+          showToast(data.message || "Assessment run started.");
+          let attempts = 0;
+          const poll = async () => {
+            attempts += 1;
+            await fetchAssessments();
+            if (attempts < 6) {
+              setTimeout(poll, 15000);
+            } else {
+              btn.disabled = false;
+              btn.innerHTML = originalHtml;
+            }
+          };
+          setTimeout(poll, 5000);
+        } catch (err) {
+          console.error("Error starting assessments:", err);
+          showToast("Failed to start assessment run.");
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        }
+      }
+
       // Initial fetch & interval
       fetchStatus();
+      fetchAssessments();
       loadOAuthStatus();
       setInterval(fetchStatus, 10000);
+      setInterval(fetchAssessments, 60000);
       setInterval(loadOAuthStatus, 30000);
     </script>
   </body>

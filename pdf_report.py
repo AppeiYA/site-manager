@@ -200,6 +200,24 @@ def generate_pdf_report(
             threat_bullet = f"• &nbsp;{threat_text}"
 
         site_block.append(Paragraph(threat_bullet, bullet_style))
+
+        # Bullet 4: Health & Security Assessment Score
+        try:
+            import db
+            assess = db.get_latest_assessment_for_site(name)
+            if assess and assess.get("overall_score") is not None:
+                o_score = assess["overall_score"]
+                status = str(assess.get("overall_status", "unknown")).upper()
+                findings_count = assess.get("total_findings", 0)
+                bullet_color = "#1e8449" if status == "HEALTHY" else ("#b9770e" if status == "WARNING" else "#c0392b")
+                assess_bullet = (
+                    f"• &nbsp;Observability & Security Health: <font color='{bullet_color}'><b>{status} ({o_score}/100)</b></font> "
+                    f"— {findings_count} finding{'s' if findings_count != 1 else ''} recorded."
+                )
+                site_block.append(Paragraph(assess_bullet, bullet_style))
+        except Exception:
+            pass
+
         site_block.append(Spacer(1, 14))
 
         story.append(KeepTogether(site_block))

@@ -537,6 +537,85 @@ def get_report_history():
         return {"history": [], "error": str(e)}
 
 
+# --- Comprehensive Website Health & Security Assessment APIs ---------------
+
+@app.get("/api/assessments")
+def get_assessments():
+    """Retrieve the latest health, performance, and security assessments for all sites."""
+    try:
+        assessments = db.get_latest_assessments()
+        return {"assessments": assessments, "total": len(assessments)}
+    except Exception as exc:
+        logger.error(f"Failed to fetch assessments: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})
+
+
+@app.get("/api/assessments/{site_name}")
+def get_site_assessment(site_name: str):
+    """Retrieve detailed assessment results, scores, and findings for a specific site."""
+    try:
+        assessment = db.get_latest_assessment_for_site(site_name)
+        if not assessment:
+            raise HTTPException(status_code=404, detail=f"No assessment found for site '{site_name}'.")
+        return {"assessment": assessment}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Failed to fetch assessment for {site_name}: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})
+
+
+@app.get("/api/assessments/{site_name}/history")
+def get_site_assessment_history(site_name: str, limit: int = 30):
+    """Retrieve historical assessment scores for trend analysis."""
+    try:
+        history = db.get_assessment_history(site_name, limit=limit)
+        if not history:
+            raise HTTPException(status_code=404, detail=f"No assessment history found for site '{site_name}'.")
+        return {"site_name": site_name, "history": history, "total": len(history)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Failed to fetch assessment history for {site_name}: {exc}")
+        return JSONResponse(status_code=500, content={"error": str(exc)})
+
+
+@app.post("/api/assessments/run")
+def trigger_assessments(background_tasks: BackgroundTasks, site_name: Optional[str] = None):
+    """Trigger on-demand health, performance, and security assessments."""
+    from checks import run_all_assessments, assess_single_site
+
+    if site_name:
+        all_sites = db.get_all_sites()
+        target = next(
+            (s for s in all_sites if s["name"].lower() == site_name.lower()),
+            None,
+        )
+        if not target:
+            raise HTTPException(status_code=404, detail=f"No monitored site found named '{site_name}'.")
+
+        def _run_single():
+            try:
+                assess_single_site(target)
+            except Exception as exc:
+                logger.error(f"Background assessment run error for {site_name}: {exc}")
+
+        background_tasks.add_task(_run_single)
+        message = f"Assessment run initiated for {target['name']}."
+    else:
+        def _run_all():
+            try:
+                run_all_assessments()
+            except Exception as exc:
+                logger.error(f"Background assessment run error: {exc}")
+
+        background_tasks.add_task(_run_all)
+        message = "Assessment run initiated for all sites."
+
+    return {"status": "started", "message": message}
+
+
+
 # --- Gmail OAuth 2.0 Registration Routes -----------------------------------
 
 @app.get("/auth/google")

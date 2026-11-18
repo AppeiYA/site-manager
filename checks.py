@@ -230,7 +230,43 @@ def check_domain(domain: str) -> dict:
 
 
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from assessments.orchestrator import AssessmentOrchestrator
+
+_orchestrator = AssessmentOrchestrator()
+
+
+def assess_single_site(site: dict) -> dict:
+    """Run comprehensive health, availability, performance, and security assessments."""
+    report = _orchestrator.assess_site(site)
+    report_dict = report.model_dump()
+    try:
+        import db
+        db.save_assessment_report(report_dict)
+    except Exception as exc:
+        logger.error("Failed to persist assessment report for %s: %s", site.get("name"), exc)
+    return report_dict
+
+
+def run_all_assessments(sites: list[dict] | None = None) -> list[dict]:
+    """Execute comprehensive assessment across all registered sites concurrently."""
+    if sites is None:
+        import db
+        sites = db.get_all_sites()
+    if not sites:
+        return []
+
+    reports = []
+    with ThreadPoolExecutor(max_workers=min(5, len(sites))) as executor:
+        futures = {executor.submit(assess_single_site, site): site for site in sites}
+        for future in as_completed(futures):
+            site = futures[future]
+            try:
+                reports.append(future.result())
+            except Exception as exc:
+                logger.error("Assessment failed for %s: %s", site.get("name"), exc)
+    return reports
 
 
 def _check_single_site(site: dict) -> dict:

@@ -97,4 +97,34 @@ SECRET_KEY = os.getenv("SECRET_KEY", "site-monitor-secure-salt-key-default")
 SESSION_COOKIE_NAME = "site_monitor_session"
 SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "7"))
 
+# ---------------------------------------------------------------------------
+# Assessment Providers & Threat Intelligence (All Optional with Graceful Fallback)
+# ---------------------------------------------------------------------------
+def _env_bool(name: str, default: str = "false") -> bool:
+    return os.getenv(name, default).strip().lower() in ("true", "1", "yes")
 
+
+def _env_str(name: str, default: str = "") -> str:
+    """Read a string value and strip accidental whitespace from copied keys."""
+    return os.getenv(name, default).strip()
+
+
+# Availability & Uptime (UptimeRobot - Keep)
+UPTIMEROBOT_API_KEY = _env_str("UPTIMEROBOT_API_KEY")
+
+# Website Performance (Google PageSpeed Insights)
+PAGESPEED_API_KEY = _env_str("PAGESPEED_API_KEY")
+
+# Malware, Reputation & Threat Detection (VirusTotal - Keep; urlscan.io & Sucuri - Optional)
+VIRUSTOTAL_API_KEY = _env_str("VIRUSTOTAL_API_KEY")
+URLSCAN_API_KEY = _env_str("URLSCAN_API_KEY")
+SUCURI_ENABLED = _env_bool("SUCURI_ENABLED", "true")
+
+# SSL/TLS Deep Assessment (Qualys SSL Labs - Keep)
+SSLLABS_ENABLED = _env_bool("SSLLABS_ENABLED", "true")
+
+# Vulnerability Assessment (OWASP ZAP - Optional & requires explicit authorization)
+ZAP_ENABLED = _env_bool("ZAP_ENABLED", "false")
+ZAP_API_URL = _env_str("ZAP_API_URL", "http://localhost:8080")
+ZAP_API_KEY = _env_str("ZAP_API_KEY")
+ZAP_AUTHORIZED = _env_bool("ZAP_AUTHORIZED", "false")

@@ -4,8 +4,10 @@ run_daily.py
 Entry point for a daily run:
   1. Check every site (HTTP, SSL, WHOIS domain expiry)
   2. Store the results
-  3. Email the daily report
-  4. If today is the configured weekly-report day, also email the
+  3. Run comprehensive health, performance, DNS, TLS, threat, and
+     security assessments
+  4. Email the daily report
+  5. If today is the configured weekly-report day, also email the
      weekly summary (see config.WEEKLY_REPORT_DAY)
 
 This is the script Render's Cron Job (or the standalone scheduler)
@@ -35,6 +37,16 @@ def main():
         print("FATAL: check run failed:", file=sys.stderr)
         traceback.print_exc()
         raise
+
+    # --- Comprehensive Security & Health Assessments ----------------------
+    try:
+        print(f"[{datetime.now(timezone.utc).isoformat()}] Starting comprehensive health and security assessments...")
+        from checks import run_all_assessments
+        assessments = run_all_assessments()
+        print(f"Completed comprehensive assessments for {len(assessments)} sites.")
+    except Exception as exc:
+        print(f"Non-fatal assessment run exception: {exc}", file=sys.stderr)
+        traceback.print_exc()
 
     # --- Daily report review & send ---------------------------------------
     today_rows = db.get_today_results()
