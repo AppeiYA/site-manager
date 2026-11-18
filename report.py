@@ -11,6 +11,7 @@ Weekly report -> overall status of every site for the past 7 days.
 
 from collections import defaultdict
 from datetime import datetime, timezone
+from html import escape
 
 import config
 
@@ -75,6 +76,49 @@ def _expiry_cell(dt):
     return text
 
 
+def _format_category_name(category):
+    labels = {
+        "dns": "DNS",
+        "http_security": "HTTP Security",
+        "ssl_tls": "SSL/TLS",
+    }
+    return labels.get(category, category.replace("_", " ").title())
+
+
+def _assessment_details_html(assessment):
+    """Format a compact category and finding summary for email reports."""
+    if not assessment:
+        return "No assessment data"
+
+    categories = assessment.get("categories") or {}
+    category_parts = []
+    for category, details in categories.items():
+        if not isinstance(details, dict):
+            continue
+        status = str(details.get("status", "not_assessed")).replace("_", " ").upper()
+        score = details.get("score")
+        score_text = f"{score}/100" if score is not None else "N/A"
+        category_parts.append(
+            f"{escape(_format_category_name(category))}: "
+            f"{escape(status)} ({escape(str(score_text))})"
+        )
+
+    findings = assessment.get("findings") or []
+    finding_parts = []
+    for finding in findings[:2]:
+        if isinstance(finding, dict):
+            severity = escape(str(finding.get("severity", "info")).upper())
+            description = escape(str(finding.get("description", "Assessment finding")))
+            finding_parts.append(f"{severity}: {description}")
+    if len(findings) > 2:
+        finding_parts.append(f"...and {len(findings) - 2} more")
+
+    details = "<br>".join(category_parts) if category_parts else "No category details"
+    if finding_parts:
+        details += "<br><b>Findings:</b> " + "<br>".join(finding_parts)
+    return details
+
+
 def _latest_per_site(results):
     """Collapse a list of CheckResult or dict rows to the most recent one per site."""
     latest = {}
@@ -111,18 +155,20 @@ def _build_assessment_table_html() -> str:
             ssl_s = a.get("ssl_score")
             ssl_str = f"{ssl_s}" if ssl_s is not None else "N/A"
             mal = str(a.get("malware_status", "not_assessed")).upper()
+            assessment_details = _assessment_details_html(a)
 
             rows.append(
                 f"<tr><td><b>{a['site_name']}</b></td>"
                 f"<td style='color:{status_color};font-weight:bold;'>{status} ({score_str})</td>"
                 f"<td>{perf_str}</td><td>{sec_str}</td><td>{dns_str}</td><td>{ssl_str}</td><td>{mal}</td>"
-                f"<td>{a.get('total_findings', 0)}</td></tr>"
+                f"<td>{a.get('total_findings', 0)}</td><td>{assessment_details}</td></tr>"
             )
 
         return (
             "<h2>🛡️ Website Health, Performance & Security Assessment Matrix</h2>"
             "<table><tr><th>Website</th><th>Health Status</th><th>Perf Score</th>"
-            "<th>Security Score</th><th>DNS Health</th><th>SSL Health</th><th>Threat/Malware</th><th>Findings</th></tr>"
+            "<th>Security Score</th><th>DNS Health</th><th>SSL Health</th><th>Threat/Malware</th>"
+            "<th>Findings</th><th>Assessment Details</th></tr>"
             + "".join(rows) + "</table>"
         )
     except Exception:

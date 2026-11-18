@@ -5,6 +5,7 @@ Generates PDF reports matching the structure of `Downloads/july 23 weekly report
 """
 
 import os
+from html import escape
 from datetime import datetime, timezone
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -69,6 +70,38 @@ def _days_until(dt: datetime | str | None) -> int | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return (dt - now).days
+
+
+def _format_category_name(category: str) -> str:
+    labels = {
+        "dns": "DNS",
+        "http_security": "HTTP Security",
+        "ssl_tls": "SSL/TLS",
+    }
+    return labels.get(category, category.replace("_", " ").title())
+
+
+def _assessment_breakdown(assessment: dict) -> list[str]:
+    """Create concise PDF-friendly lines from a stored assessment."""
+    categories = assessment.get("categories") or {}
+    lines = []
+    for category, details in categories.items():
+        if not isinstance(details, dict):
+            continue
+        status = str(details.get("status", "not_assessed")).replace("_", " ").upper()
+        score = details.get("score")
+        score_text = f"{score}/100" if score is not None else "N/A"
+        lines.append(f"{_format_category_name(category)}: {status} ({score_text})")
+
+    findings = assessment.get("findings") or []
+    for finding in findings[:3]:
+        if isinstance(finding, dict):
+            severity = str(finding.get("severity", "info")).upper()
+            description = escape(str(finding.get("description", "Assessment finding")))
+            lines.append(f"Finding ({severity}): {description}")
+    if len(findings) > 3:
+        lines.append(f"...and {len(findings) - 3} more finding(s).")
+    return lines
 
 
 
@@ -205,16 +238,24 @@ def generate_pdf_report(
         try:
             import db
             assess = db.get_latest_assessment_for_site(name)
-            if assess and assess.get("overall_score") is not None:
+            if assess:
                 o_score = assess["overall_score"]
                 status = str(assess.get("overall_status", "unknown")).upper()
                 findings_count = assess.get("total_findings", 0)
-                bullet_color = "#1e8449" if status == "HEALTHY" else ("#b9770e" if status == "WARNING" else "#c0392b")
-                assess_bullet = (
-                    f"• &nbsp;Observability & Security Health: <font color='{bullet_color}'><b>{status} ({o_score}/100)</b></font> "
-                    f"— {findings_count} finding{'s' if findings_count != 1 else ''} recorded."
-                )
+                if o_score is not None:
+                    bullet_color = "#1e8449" if status == "HEALTHY" else ("#b9770e" if status == "WARNING" else "#c0392b")
+                    assess_bullet = (
+                        f"• &nbsp;Observability & Security Health: <font color='{bullet_color}'><b>{status} ({o_score}/100)</b></font> "
+                        f"— {findings_count} finding{'s' if findings_count != 1 else ''} recorded."
+                    )
+                else:
+                    assess_bullet = (
+                        f"• &nbsp;Observability & Security Health: <b>{status}</b> "
+                        f"— {findings_count} finding{'s' if findings_count != 1 else ''} recorded."
+                    )
                 site_block.append(Paragraph(assess_bullet, bullet_style))
+                for detail in _assessment_breakdown(assess):
+                    site_block.append(Paragraph(f"• &nbsp;{detail}", bullet_style))
         except Exception:
             pass
 

@@ -247,6 +247,34 @@ def test_html_report_building_dict_and_object():
     assert "Adeajala Ministries" in weekly_html
 
 
+def test_email_report_includes_assessment_details():
+    import report
+
+    assessment = {
+        "site_name": "Assessment Details Site",
+        "overall_score": 88.0,
+        "overall_status": "warning",
+        "total_findings": 1,
+        "categories": {
+            "http_security": {"status": "warning", "score": 72.0},
+            "vulnerability": {"status": "not_assessed", "score": None},
+        },
+        "findings": [
+            {
+                "severity": "medium",
+                "description": "Missing Content-Security-Policy header",
+            }
+        ],
+    }
+
+    with patch("db.get_latest_assessments", return_value=[assessment]):
+        html = report._build_assessment_table_html()
+
+    assert "HTTP Security: WARNING (72.0/100)" in html
+    assert "Vulnerability: NOT ASSESSED (N/A)" in html
+    assert "Missing Content-Security-Policy header" in html
+
+
 def test_oauth_status_and_db_token_saving(auth_client):
     """Verify that OAuth status endpoint and token DB persistence function work as expected."""
     # 1. Save dummy token
