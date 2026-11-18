@@ -122,6 +122,32 @@ def test_sucuri_blacklist_detection():
     assert "Google" in result.raw_metadata["blacklisted_vendors"]
 
 
+def test_sucuri_site_issue_remediation():
+    adapter = SucuriSiteCheckAdapter()
+    adapter.is_enabled = True
+    payload = {
+        "warnings": {
+            "site_issue": [
+                {
+                    "type": "Site issue",
+                    "location": "https://example.com/missing.html",
+                    "msg": "404 Not Found",
+                }
+            ]
+        },
+        "blacklists": [],
+    }
+    with patch(
+        "assessments.threat.sucuri.resilient_request",
+        return_value=_response(200, payload),
+    ):
+        result = adapter.assess("https://example.com", "example.com")
+
+    assert result.status == AssessmentStatus.WARNING
+    assert result.findings[0].evidence
+    assert "broken internal links" in result.findings[0].remediation
+
+
 # --- Scoring & orchestration ---------------------------------------------
 
 def test_security_category_is_combined_once():

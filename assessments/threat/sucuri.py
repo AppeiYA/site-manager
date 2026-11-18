@@ -107,11 +107,19 @@ class SucuriSiteCheckAdapter(BaseAssessmentAdapter):
                 result.score = 60.0
                 result.raw_metadata["verdict"] = "suspicious"
                 for warn_key, warn_val in warnings.items():
+                    if warn_key == "site_issue":
+                        remediation = (
+                            "Restore or remove the affected pages, update broken internal links, "
+                            "and add appropriate redirects or a custom 404 response."
+                        )
+                    else:
+                        remediation = "Review the Sucuri warning and remediate the affected website configuration or content."
                     result.add_finding(
                         description=f"Sucuri Warning: {warn_key}",
                         affected_component="Website Security Posture",
                         severity=Severity.MEDIUM,
                         evidence=str(warn_val),
+                        remediation=remediation,
                     )
             else:
                 result.status = AssessmentStatus.HEALTHY
