@@ -86,14 +86,46 @@ class UptimeRobotAdapter(BaseAssessmentAdapter):
 
             monitors = data.get("monitors", [])
             if not monitors:
-                result.status = AssessmentStatus.UNKNOWN
+                result.status = AssessmentStatus.NOT_ASSESSED
                 result.error_message = f"No active UptimeRobot monitor found matching '{domain}'."
                 result.duration_ms = (time.perf_counter() - start_time) * 1000
                 return result
 
-            # Match monitor
-            mon = monitors[0]
-            status_code = mon.get("status")  # 0: paused, 1: not checked, 2: up, 8: seems down, 9: down
+            normalized_domain = domain.lower().strip().rstrip(".")
+            normalized_url = url.lower().rstrip("/")
+            matching_monitors = [
+                monitor for monitor in monitors
+                if normalized_domain in str(monitor.get("url", "")).lower()
+                or normalized_domain in str(monitor.get("friendly_name", "")).lower()
+                or normalized_url == str(monitor.get("url", "")).lower().rstrip("/")
+            ]
+            if not matching_monitors and len(monitors) == 1:
+                matching_monitors = monitors
+            if not matching_monitors:
+                result.status = AssessmentStatus.NOT_ASSESSED
+                result.error_message = (
+                    f"UptimeRobot returned {len(monitors)} monitor(s), but none matched "
+                    f"the target domain '{domain}'."
+                )
+                result.raw_metadata = {
+                    "returned_monitors": [
+                        {
+                            "id": monitor.get("id"),
+                            "friendly_name": monitor.get("friendly_name"),
+                            "url": monitor.get("url"),
+                        }
+                        for monitor in monitors
+                    ]
+                }
+                result.duration_ms = (time.perf_counter() - start_time) * 1000
+                return result
+
+            mon = matching_monitors[0]
+            raw_status_code = mon.get("status")  # 0: paused, 1: not checked, 2: up, 8: seems down, 9: down
+            try:
+                status_code = int(raw_status_code)
+            except (TypeError, ValueError):
+                status_code = None
             uptime_ratios = mon.get("custom_uptime_ratio", "").split("-")
             ratio_24h = float(uptime_ratios[0]) if len(uptime_ratios) >= 1 and uptime_ratios[0] else None
             ratio_7d = float(uptime_ratios[1]) if len(uptime_ratios) >= 2 and uptime_ratios[1] else None

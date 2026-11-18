@@ -1577,6 +1577,33 @@
           </div>`;
       }
 
+      function assessmentCategoryDetails(assessment) {
+        const categories = assessment.categories || {};
+        return Object.entries(categories)
+          .map(([name, details]) => {
+            const category = details || {};
+            const status = String(category.status || "unknown").toUpperCase();
+            const score =
+              category.score !== null && category.score !== undefined
+                ? `${category.score}/100`
+                : "N/A";
+            const error = category.error_message
+              ? ` — ${escapeAssessmentHtml(category.error_message)}`
+              : "";
+            const metadata = category.raw_metadata || {};
+            let extra = "";
+            if (name === "availability") {
+              const uptime = ["uptime_24h", "uptime_7d", "uptime_30d"]
+                .filter((key) => metadata[key] !== null && metadata[key] !== undefined)
+                .map((key) => `${key.replace("uptime_", "")}: ${metadata[key]}%`)
+                .join(" · ");
+              extra = uptime ? ` · ${escapeAssessmentHtml(uptime)}` : "";
+            }
+            return `<div class="assessment-finding-row"><b>${escapeAssessmentHtml(name.replaceAll("_", " ").toUpperCase())}</b>: ${escapeAssessmentHtml(status)} (${escapeAssessmentHtml(score)})${extra}${error}</div>`;
+          })
+          .join("");
+      }
+
       function renderAssessments() {
         const grid = document.getElementById("assessmentGrid");
         if (!grid) return;
@@ -1600,13 +1627,18 @@
             const findings = Array.isArray(assessment.findings)
               ? assessment.findings
               : [];
-            const topFindings = findings
-              .slice(0, 3)
+            const findingDetails = findings
               .map(
-                (finding) => `
+                (finding, index) => `
                     <div class="assessment-finding-row">
                       <span class="severity-dot" style="background: ${severityColor(finding.severity)}"></span>
-                      <span>${escapeAssessmentHtml(finding.description || "Finding")}</span>
+                      <span>
+                        <b>${escapeAssessmentHtml(String(finding.severity || "info").toUpperCase())}</b>
+                        ${escapeAssessmentHtml(finding.description || "Finding")}
+                        ${finding.affected_component ? `<br><small>${escapeAssessmentHtml(finding.affected_component)}</small>` : ""}
+                        ${finding.evidence ? `<br><small>Evidence: ${escapeAssessmentHtml(finding.evidence)}</small>` : ""}
+                        ${finding.remediation ? `<br><small>Remediation: ${escapeAssessmentHtml(finding.remediation)}</small>` : ""}
+                      </span>
                     </div>`,
               )
               .join("");
@@ -1632,6 +1664,7 @@
                   </div>
                 </div>
                 <div class="assessment-bars">
+                  ${assessmentBar("Availability", assessment.availability_score)}
                   ${assessmentBar("Performance", assessment.performance_score)}
                   ${assessmentBar("Security", assessment.security_score)}
                   ${assessmentBar("DNS", assessment.dns_score)}
@@ -1642,8 +1675,9 @@
                     <span><i class="fa-solid fa-bug"></i> ${findings.length} finding${findings.length === 1 ? "" : "s"}</span>
                     <span style="color: ${assessmentStatusColor(malware.toLowerCase())};">Threat: ${escapeAssessmentHtml(malware)}</span>
                   </div>
-                  ${topFindings}
-                  ${findings.length > 3 ? `<div class="assessment-finding-row" style="color: var(--text-muted);">+${findings.length - 3} more finding(s)</div>` : ""}
+                  <div class="assessment-finding-row"><b>Category details</b></div>
+                  ${assessmentCategoryDetails(assessment)}
+                  ${findingDetails || `<div class="assessment-finding-row" style="color: var(--text-muted);">No findings recorded.</div>`}
                 </div>
               </div>`;
           })
