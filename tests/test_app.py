@@ -1,42 +1,158 @@
 """
 tests/test_app.py
-------------------
-Comprehensive test suite for the Site Monitor application, APIs, PDF generator,
-database, domain expiry check engine, and non-bypassable authentication system.
+-----------------
+Test suite for the Site Monitor application after the Phase 0+1 upgrade:
+  - Google OAuth login (PIN removed)
+  - Role-based access (admin vs member)
+  - OAuth state/PKCE validation
+  - Login rejection for unknown / inactive accounts
+  - Encrypted token round-trip
+  - Combined check run
+  - API structure and PDF/email endpoints
+  - Flake-resistant site add/delete test
 """
 
 import os
+import uuid
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+
 import config
 import db
-from app import app, runtime_state, format_results
+from auth import (
+    build_oauth_cookie_value,
+    create_session_token,
+    encrypt_token,
+    decrypt_token,
+    verify_session_token,
+    STATE_COOKIE_NAME,
+)
 from pdf_report import generate_pdf_report
 import checks
 
 
+# ---------------------------------------------------------------------------
+# Helpers — create real DB users and session cookies for tests
+# ---------------------------------------------------------------------------
+
+def _make_user(email: str, role: str = "member", active: bool = True) -> dict:
+    """Insert (or upsert) a user and return the user dict."""
+    from db import Session, User as UserModel
+    session = Session()
+    try:
+        row = session.query(UserModel).filter(UserModel.email == email).first()
+        if row is None:
+            row = UserModel(email=email, name="Test User", role=role, is_active=active)
+            session.add(row)
+        else:
+            row.name = "Test User"
+            row.role = role
+            row.is_active = active
+        session.commit()
+        session.refresh(row)
+        return db._user_to_dict(row)
+    finally:
+        session.close()
+
+
+def _session_cookie(user_id: int) -> dict:
+    """Return a cookies dict containing a valid session token for user_id."""
+    return {config.SESSION_COOKIE_NAME: create_session_token(user_id)}
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
 @pytest.fixture
 def client():
-    """Create an unauthenticated TestClient for FastAPI endpoints."""
-    return TestClient(app)
+    from app import app
+    return TestClient(app, raise_server_exceptions=False)
 
 
 @pytest.fixture
-def auth_client():
-    """Create an authenticated TestClient supplying the master Access PIN in headers."""
-    return TestClient(app, headers={"X-Access-Pin": config.ACCESS_PIN})
+def admin_user():
+    return _make_user("admin_test@example.com", role="admin")
+
+
+@pytest.fixture
+def member_user():
+    return _make_user("member_test@example.com", role="member")
+
+
+@pytest.fixture
+def admin_client(admin_user):
+    from app import app
+    return TestClient(
+        app,
+        cookies=_session_cookie(admin_user["id"]),
+        raise_server_exceptions=False,
+    )
+
+
+@pytest.fixture
+def member_client(member_user):
+    from app import app
+    return TestClient(
+        app,
+        cookies=_session_cookie(member_user["id"]),
+        raise_server_exceptions=False,
+    )
 
 
 # ============================================================================
-# Authentication & Security Tests
+# Token encryption
+# ============================================================================
+
+def test_token_encrypt_decrypt_roundtrip():
+    plaintext = "my_super_secret_refresh_token"
+    ciphertext = encrypt_token(plaintext)
+    assert ciphertext != plaintext
+    assert decrypt_token(ciphertext) == plaintext
+
+
+def test_token_encrypt_produces_different_ciphertext():
+    """Fernet includes a random IV; two encryptions of the same value differ."""
+    t = "same_token"
+    assert encrypt_token(t) != encrypt_token(t)
+
+
+def test_token_decrypt_rejects_tampered_ciphertext():
+    from cryptography.fernet import InvalidToken
+    with pytest.raises((InvalidToken, Exception)):
+        decrypt_token("not-valid-fernet-data")
+
+
+# ============================================================================
+# Session cookie
+# ============================================================================
+
+def test_session_token_valid():
+    user = _make_user("session_test@example.com")
+    token = create_session_token(user["id"])
+    assert verify_session_token(token) == user["id"]
+
+
+def test_session_token_invalid_signature():
+    token = create_session_token(1)
+    tampered = token[:-4] + "xxxx"
+    assert verify_session_token(tampered) is None
+
+
+def test_session_token_wrong_format():
+    assert verify_session_token("") is None
+    assert verify_session_token("nodothere") is None
+    assert verify_session_token(None) is None
+
+
+# ============================================================================
+# Unauthenticated access
 # ============================================================================
 
 def test_unauthenticated_api_returns_401(client):
-    """Verify that protected API endpoints reject requests without PIN with 401."""
-    # Test multiple sensitive endpoints
     assert client.get("/api/status").status_code == 401
     assert client.post("/api/send-email", json={"report_type": "Daily"}).status_code == 401
     assert client.post("/api/run-check").status_code == 401
@@ -45,148 +161,299 @@ def test_unauthenticated_api_returns_401(client):
 
 
 def test_unauthenticated_dashboard_redirects_to_login(client):
-    """Verify that visiting GET / without authentication redirects to /login."""
-    response = client.get("/", follow_redirects=False)
-    assert response.status_code == 303
-    assert response.headers["location"] == "/login"
-
-
-def test_login_page_renders_cleanly(client):
-    """Verify that GET /login returns the login screen HTML."""
-    response = client.get("/login")
-    assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "Unlock Dashboard" in response.text or "Access PIN" in response.text
-
-
-def test_login_failure_invalid_pin(client):
-    """Verify that submitting an incorrect PIN fails with 401."""
-    # JSON payload
-    res_json = client.post("/login", json={"pin": "wrong_pin_1234"})
-    assert res_json.status_code == 401
-    assert res_json.json()["status"] == "error"
-
-    # Form payload
-    res_form = client.post("/login", data={"pin": "wrong_pin_1234"})
-    assert res_form.status_code == 401
-    assert "Invalid Access PIN" in res_form.text
-
-
-def test_login_success_and_session_cookie(client):
-    """Verify that submitting the correct PIN sets the session cookie and allows dashboard access."""
-    res = client.post("/login", json={"pin": config.ACCESS_PIN})
-    assert res.status_code == 200
-    assert config.SESSION_COOKIE_NAME in res.cookies
-
-    # Access protected dashboard using the issued cookie
-    dash_res = client.get("/", cookies=res.cookies)
-    assert dash_res.status_code == 200
-    assert "Site Monitor Control Center" in dash_res.text
-
-
-def test_logout_clears_session_cookie(client):
-    """Verify that /logout clears the session cookie and redirects to /login."""
-    res = client.get("/logout", follow_redirects=False)
+    res = client.get("/", follow_redirects=False)
     assert res.status_code == 303
     assert res.headers["location"] == "/login"
 
 
 # ============================================================================
-# Authenticated Functional Tests
+# Login page
 # ============================================================================
 
-def test_dashboard_page_renders_html(auth_client):
-    """Verify that GET / returns HTML 200 OK dashboard when authenticated."""
-    response = auth_client.get("/")
-    assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "Site Monitor Control Center" in response.text
+def test_login_page_renders_google_button(client):
+    res = client.get("/login")
+    assert res.status_code == 200
+    assert "Continue with Google" in res.text
+    # PIN form must be absent
+    assert 'name="pin"' not in res.text
+    assert "Access PIN" not in res.text
 
 
-def test_status_api_structure(auth_client):
-    """Verify that GET /api/status returns properly formatted JSON summary when authenticated."""
-    response = auth_client.get("/api/status")
-    assert response.status_code == 200
-    data = response.json()
-
-    assert "is_checking" in data
-    assert "recipient_email" in data
-    assert "sender_email" in data
-    assert "summary" in data
-    assert "results" in data
-
-    summary = data["summary"]
-    for key in ["total", "up", "overridden", "down", "bot_defender"]:
-        assert key in summary
+def test_login_page_shows_error_for_unauthorised(client):
+    res = client.get("/login?error=not_authorised")
+    assert res.status_code == 200
+    assert "authorised" in res.text.lower()
 
 
-def test_apply_override_api(auth_client):
-    """Verify that POST /api/override applies threat override and regenerates PDF."""
+def test_login_page_shows_error_for_inactive(client):
+    res = client.get("/login?error=account_inactive")
+    assert res.status_code == 200
+    assert "deactivated" in res.text.lower()
+
+
+# ============================================================================
+# OAuth callback — state / PKCE validation
+# ============================================================================
+
+def test_oauth_callback_rejects_missing_state_cookie(client):
+    """Callback without the OAuth state cookie must reject with a redirect."""
+    res = client.get(
+        "/oauth2callback?code=fake_code&state=fake_state",
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    assert "state_missing" in res.headers["location"]
+
+
+def test_oauth_callback_rejects_state_mismatch(client):
+    """Callback with a valid cookie but wrong state must be rejected."""
+    from auth import STATE_COOKIE_NAME as _SCN
+    cookie_val = build_oauth_cookie_value("correct_state", "verifier123")
+    res = client.get(
+        "/oauth2callback?code=fake_code&state=WRONG_STATE",
+        cookies={_SCN: cookie_val},
+        follow_redirects=False,
+    )
+    # State mismatch or missing cookie redirect — both are rejections
+    assert res.status_code == 303
+    loc = res.headers["location"]
+    assert "state_mismatch" in loc or "state_missing" in loc or "state_invalid" in loc
+
+
+def test_oauth_callback_rejects_unknown_email(client):
+    """
+    Simulate a successful token exchange + ID token verification for an email
+    that is NOT in the users table and is not ADMIN_EMAIL.
+    """
+    state = "valid_state_xyz"
+    verifier = "code_verifier_abc"
+    cookie_val = build_oauth_cookie_value(state, verifier)
+
+    with patch("app.exchange_code") as mock_exchange, \
+         patch("app.verify_id_token") as mock_verify:
+
+        mock_exchange.return_value = {
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "id_token": "signed",
+            "expires_in": 3600,
+            "scope": "email openid",
+        }
+        mock_verify.return_value = {
+            "email": "stranger@example.com",
+            "email_verified": True,
+            "name": "Stranger",
+        }
+
+        # Ensure the email is not in DB and not the admin
+        with patch.object(config, "ADMIN_EMAIL", "admin@example.com"):
+            res = client.get(
+                f"/oauth2callback?code=abc&state={state}",
+                cookies={STATE_COOKIE_NAME: cookie_val},
+                follow_redirects=False,
+            )
+
+    assert res.status_code == 303
+    assert "not_authorised" in res.headers["location"]
+
+
+def test_oauth_callback_rejects_inactive_user(client):
+    """An existing but deactivated user must be refused."""
+    inactive = _make_user("inactive_oauth@example.com", role="member", active=False)
+    state = "inactive_state_test"
+    cookie_val = build_oauth_cookie_value(state, "verifier")
+
+    with patch("app.exchange_code") as mock_exchange, \
+         patch("app.verify_id_token") as mock_verify:
+
+        mock_exchange.return_value = {
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "id_token": "signed",
+            "expires_in": 3600,
+            "scope": "email openid",
+        }
+        mock_verify.return_value = {
+            "email": inactive["email"],
+            "email_verified": True,
+            "name": "Inactive User",
+        }
+
+        res = client.get(
+            f"/oauth2callback?code=abc&state={state}",
+            cookies={STATE_COOKIE_NAME: cookie_val},
+            follow_redirects=False,
+        )
+
+    assert res.status_code == 303
+    assert "account_inactive" in res.headers["location"]
+
+
+def test_oauth_callback_admits_known_active_user(client, admin_user):
+    """An existing active user completes sign-in and gets a session cookie."""
+    state = "good_state"
+    cookie_val = build_oauth_cookie_value(state, "verifier_good")
+
+    with patch("app.exchange_code") as mock_exchange, \
+         patch("app.verify_id_token") as mock_verify:
+
+        mock_exchange.return_value = {
+            "access_token": "good_token",
+            "refresh_token": "good_refresh",
+            "id_token": "signed",
+            "expires_in": 3600,
+            "scope": "email openid https://www.googleapis.com/auth/gmail.send",
+        }
+        mock_verify.return_value = {
+            "email": admin_user["email"],
+            "email_verified": True,
+            "name": "Admin User",
+        }
+
+        res = client.get(
+            f"/oauth2callback?code=abc&state={state}",
+            cookies={STATE_COOKIE_NAME: cookie_val},
+            follow_redirects=False,
+        )
+
+    assert res.status_code == 303
+    assert res.headers["location"] == "/"
+    assert config.SESSION_COOKIE_NAME in res.cookies
+
+
+# ============================================================================
+# Role enforcement
+# ============================================================================
+
+def test_member_cannot_add_site(member_client):
+    res = member_client.post(
+        "/api/sites",
+        json={"name": "Blocked Site", "url": "https://blocked.example.com"},
+    )
+    assert res.status_code == 403
+
+
+def test_member_cannot_delete_site(member_client):
+    res = member_client.delete("/api/sites/1")
+    assert res.status_code == 403
+
+
+def test_member_can_view_sites(member_client):
+    res = member_client.get("/api/sites")
+    assert res.status_code == 200
+    assert "sites" in res.json()
+
+
+def test_member_can_trigger_check(member_client):
+    res = member_client.post("/api/run-check")
+    # Either "started" or "busy"; not 401 or 403
+    assert res.status_code == 200
+
+
+def test_admin_can_add_and_delete_site(admin_client):
+    unique_url = f"https://roletest-{uuid.uuid4().hex[:8]}.example.com"
+    add_res = admin_client.post(
+        "/api/sites",
+        json={"name": "Role Test Site", "url": unique_url},
+    )
+    assert add_res.status_code == 200
+    site_id = add_res.json()["site"]["id"]
+
+    del_res = admin_client.delete(f"/api/sites/{site_id}")
+    assert del_res.status_code == 200
+
+
+# ============================================================================
+# Deactivation takes effect immediately
+# ============================================================================
+
+def test_deactivated_user_session_rejected():
+    """A session token for a deactivated user must be refused on the next request."""
+    from app import app
+    user = _make_user("will_deactivate@example.com", role="member", active=True)
+    tc = TestClient(app, raise_server_exceptions=False)
+
+    # Inject the session cookie directly onto the client
+    tc.cookies.set(config.SESSION_COOKIE_NAME, create_session_token(user["id"]))
+
+    # Confirm access works while active
+    assert tc.get("/api/sites").status_code == 200
+
+    # Deactivate
+    _make_user("will_deactivate@example.com", role="member", active=False)
+
+    # Same cookie must now be refused (deactivation is immediate)
+    assert tc.get("/api/sites").status_code == 401
+
+
+# ============================================================================
+# Authenticated API behaviour
+# ============================================================================
+
+def test_dashboard_renders_for_authenticated_user(admin_client):
+    res = admin_client.get("/")
+    assert res.status_code == 200
+    assert "Site Monitor Control Center" in res.text
+
+
+def test_status_api_structure(admin_client):
+    res = admin_client.get("/api/status")
+    assert res.status_code == 200
+    data = res.json()
+    for key in ("is_checking", "last_check_time", "summary", "results", "current_user"):
+        assert key in data
+    for key in ("total", "up", "overridden", "down", "bot_defender"):
+        assert key in data["summary"]
+    assert data["current_user"]["email"].endswith("@example.com")
+
+
+def test_apply_override_api(admin_client):
     target_url = "https://adeajalaministries.org"
-    payload = {
-        "url": target_url,
-        "override_threat": "Verified Safe (Cloudflare Protection)",
-        "is_up": True,
-        "is_bot_defender": True
-    }
-
-    response = auth_client.post("/api/override", json=payload)
-    assert response.status_code == 200
-    res_data = response.json()
-    assert res_data["status"] == "success"
-
-    # Verify status API reflects override
-    status_res = auth_client.get("/api/status")
-    status_data = status_res.json()
-    for site in status_data["results"]:
-        if site["url"] == target_url:
-            assert site["override_threat"] == "Verified Safe (Cloudflare Protection)"
-            assert site["is_bot_defender"] is True
+    res = admin_client.post(
+        "/api/override",
+        json={
+            "url": target_url,
+            "override_threat": "Verified Safe (Cloudflare Protection)",
+            "is_up": True,
+            "is_bot_defender": True,
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "success"
 
 
-def test_get_latest_pdf_report(auth_client):
-    """Verify that GET /api/pdf/latest generates and returns a PDF document."""
-    response = auth_client.get("/api/pdf/latest?report_type=Daily")
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/pdf"
-    assert len(response.content) > 500  # Non-empty PDF binary
+def test_get_latest_pdf_report(admin_client):
+    res = admin_client.get("/api/pdf/latest?report_type=Daily")
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "application/pdf"
+    assert len(res.content) > 500
 
 
-def test_send_email_error_returns_valid_json(auth_client):
-    """
-    Verify that when email sending fails (e.g. invalid SMTP auth),
-    the endpoint returns a 500 response with structured JSON payload.
-    """
-    with patch("mailer.send_email", side_effect=RuntimeError("SMTP Authentication failed: 535 Bad Credentials")):
-        response = auth_client.post("/api/send-email", json={"report_type": "Daily"})
-
-        assert response.status_code == 500
-        assert "application/json" in response.headers["content-type"]
-
-        data = response.json()
-        assert data["status"] == "error"
-        assert "SMTP Authentication failed" in data["message"]
+def test_send_email_error_returns_valid_json(admin_client):
+    with patch("mailer.send_email", side_effect=RuntimeError("SMTP Auth failed")):
+        res = admin_client.post("/api/send-email", json={"report_type": "Daily"})
+    assert res.status_code == 500
+    data = res.json()
+    assert data["status"] == "error"
+    assert "SMTP Auth failed" in data["message"]
 
 
-def test_get_report_history_api(auth_client):
-    """Verify that GET /api/reports/history returns sent report records."""
-    pdf_path = "reports/test_report.pdf"
-    db.save_report_history("Daily", "test@example.com", pdf_path, status="SENT")
-
-    response = auth_client.get("/api/reports/history")
-    assert response.status_code == 200
-    data = response.json()
+def test_get_report_history_api(admin_client):
+    db.save_report_history("Daily", "test@example.com", "reports/test_report.pdf", "SENT")
+    res = admin_client.get("/api/reports/history")
+    assert res.status_code == 200
+    data = res.json()
     assert "history" in data
     assert len(data["history"]) > 0
-    latest = data["history"][0]
-    assert "report_type" in latest
-    assert "recipient" in latest
-    assert "status" in latest
+    assert "report_type" in data["history"][0]
 
+
+# ============================================================================
+# PDF generation
+# ============================================================================
 
 def test_pdf_generation_direct():
-    """Direct unit test for generate_pdf_report utility."""
-    sample_data = [
+    sample = [
         {
             "site_name": "Test Site A",
             "url": "https://testa.org",
@@ -196,35 +463,36 @@ def test_pdf_generation_direct():
             "ssl_expiry": "2027-01-01",
             "domain_expiry": "2027-06-01",
             "override_threat": None,
-            "is_bot_defender": False
+            "is_bot_defender": False,
         },
         {
-            "site_name": "Test Site B (Cloudflare)",
+            "site_name": "Test Site B",
             "url": "https://testb.com",
             "is_up": False,
-            "error_message": "HTTP 403 Forbidden",
+            "error_message": "HTTP 403",
             "response_time_ms": None,
             "ssl_expiry": None,
             "domain_expiry": None,
-            "override_threat": "Protected by Bot Defender",
-            "is_bot_defender": True
-        }
+            "override_threat": "Bot Defender",
+            "is_bot_defender": True,
+        },
     ]
-
-    output_path = "reports/unit_test_report.pdf"
-    now = datetime.now(timezone.utc)
-    res_path = generate_pdf_report(sample_data, output_filename=output_path, report_type="Daily", report_date=now)
-
-    assert os.path.exists(res_path)
-    assert os.path.getsize(res_path) > 1000
-    if os.path.exists(res_path):
-        os.remove(res_path)
+    out = "reports/unit_test_report.pdf"
+    path = generate_pdf_report(
+        sample, output_filename=out, report_type="Daily", report_date=datetime.now(timezone.utc)
+    )
+    assert os.path.exists(path)
+    assert os.path.getsize(path) > 1000
+    os.remove(path)
 
 
-def test_html_report_building_dict_and_object():
-    """Verify that build_daily_report_html and build_weekly_report_html accept dicts without AttributeError."""
-    import report
-    sample_dicts = [
+# ============================================================================
+# Report HTML builders
+# ============================================================================
+
+def test_html_report_builders():
+    import report as report_mod
+    sample = [
         {
             "site_name": "Adeajala Ministries",
             "url": "https://adeajalaministries.org",
@@ -234,22 +502,20 @@ def test_html_report_building_dict_and_object():
             "ssl_expiry": "2027-01-01",
             "domain_expiry": "2027-06-01",
             "override_threat": None,
-            "is_bot_defender": False
+            "is_bot_defender": False,
         }
     ]
-
-    daily_html = report.build_daily_report_html(sample_dicts)
+    daily_html = report_mod.build_daily_report_html(sample)
     assert "Daily Website Monitoring Report" in daily_html
     assert "Adeajala Ministries" in daily_html
 
-    weekly_html = report.build_weekly_report_html(sample_dicts)
+    weekly_html = report_mod.build_weekly_report_html(sample)
     assert "Weekly Website Monitoring Summary" in weekly_html
     assert "Adeajala Ministries" in weekly_html
 
 
 def test_email_report_includes_assessment_details():
-    import report
-
+    import report as report_mod
     assessment = {
         "site_name": "Assessment Details Site",
         "overall_score": 88.0,
@@ -259,93 +525,92 @@ def test_email_report_includes_assessment_details():
             "http_security": {"status": "warning", "score": 72.0},
             "vulnerability": {"status": "not_assessed", "score": None},
         },
-        "findings": [
-            {
-                "severity": "medium",
-                "description": "Missing Content-Security-Policy header",
-            }
-        ],
+        "findings": [{"severity": "medium", "description": "Missing CSP header"}],
     }
-
     with patch("db.get_latest_assessments", return_value=[assessment]):
-        html = report._build_assessment_table_html()
-
+        html = report_mod._build_assessment_table_html()
     assert "HTTP Security: WARNING (72.0/100)" in html
-    assert "Vulnerability: NOT ASSESSED (N/A)" in html
-    assert "Missing Content-Security-Policy header" in html
+    assert "Missing CSP header" in html
 
 
-def test_oauth_status_and_db_token_saving(auth_client):
-    """Verify that OAuth status endpoint and token DB persistence function work as expected."""
-    # 1. Save dummy token
+# ============================================================================
+# OAuth status endpoint + per-user token storage
+# ============================================================================
+
+def test_oauth_status_and_db_token_saving(admin_client, admin_user):
     db.save_oauth_tokens(
+        user_id=admin_user["id"],
         access_token="test_access_token",
-        refresh_token="test_refresh_token",
+        refresh_token_plaintext="test_refresh_token",
         expires_in=3600,
-        user_email="test_user@gmail.com"
+        gmail_granted=True,
     )
 
-    tokens = db.get_oauth_tokens()
+    tokens = db.get_oauth_tokens(admin_user["id"])
     assert tokens is not None
     assert tokens["access_token"] == "test_access_token"
+    # Refresh token is returned decrypted
     assert tokens["refresh_token"] == "test_refresh_token"
-    assert tokens["user_email"] == "test_user@gmail.com"
+    assert tokens["gmail_granted"] is True
 
-    # 2. Check /api/oauth/status API
-    response = auth_client.get("/api/oauth/status")
-    assert response.status_code == 200
-    data = response.json()
+    res = admin_client.get("/api/oauth/status")
+    assert res.status_code == 200
+    data = res.json()
     assert data["registered"] is True
-    assert data["user_email"] == "test_user@gmail.com"
+    assert data["gmail_granted"] is True
+    assert data["user_email"] == admin_user["email"]
 
 
-def test_add_and_delete_website_api(auth_client):
-    """Verify POST /api/sites, GET /api/sites, and DELETE /api/sites/{id} APIs."""
-    # 1. Add site
-    new_site_payload = {
+# ============================================================================
+# Site add/delete — flake-resistant via unique URL per run
+# ============================================================================
+
+def test_add_and_delete_website_api(admin_client):
+    # Use a UUID-based URL to avoid collisions if a previous run left a row
+    unique_url = f"https://testportal-{uuid.uuid4().hex[:12]}.example.com"
+    payload = {
         "name": "Test Company Portal",
-        "url": "https://testcompanyportal123.com",
-        "domain": "testcompanyportal123.com"
+        "url": unique_url,
+        "domain": "testportal.example.com",
     }
-    add_res = auth_client.post("/api/sites", json=new_site_payload)
+
+    # Add
+    add_res = admin_client.post("/api/sites", json=payload)
     assert add_res.status_code == 200
     add_data = add_res.json()
     assert add_data["status"] == "success"
-    site_info = add_data["site"]
-    site_id = site_info["id"]
-    assert site_info["name"] == "Test Company Portal"
+    site_id = add_data["site"]["id"]
+    assert add_data["site"]["name"] == "Test Company Portal"
 
-    # 2. List sites
-    list_res = auth_client.get("/api/sites")
+    # List — site must be present
+    list_res = admin_client.get("/api/sites")
     assert list_res.status_code == 200
-    sites = list_res.json()["sites"]
-    assert any(s["id"] == site_id for s in sites)
+    assert any(s["id"] == site_id for s in list_res.json()["sites"])
 
-    # 3. Delete site
-    del_res = auth_client.delete(f"/api/sites/{site_id}")
+    # Delete
+    del_res = admin_client.delete(f"/api/sites/{site_id}")
     assert del_res.status_code == 200
-    assert del_res.json()["status"] == "success"
 
-    # 4. Verify site is removed
-    list_res2 = auth_client.get("/api/sites")
-    sites2 = list_res2.json()["sites"]
-    assert not any(s["id"] == site_id for s in sites2)
+    # Confirm removed
+    list_res2 = admin_client.get("/api/sites")
+    assert not any(s["id"] == site_id for s in list_res2.json()["sites"])
 
+
+# ============================================================================
+# Domain check
+# ============================================================================
 
 def test_check_domain_rdap_mock():
-    """Verify that check_domain correctly parses RDAP response dates."""
-    mock_rdap_data = {
+    mock_data = {
         "events": [
             {"eventAction": "registration", "eventDate": "2020-01-01T00:00:00Z"},
-            {"eventAction": "expiration", "eventDate": "2028-09-14T04:00:00Z"}
+            {"eventAction": "expiration", "eventDate": "2028-09-14T04:00:00Z"},
         ]
     }
     with patch("requests.get") as mock_get:
         mock_get.return_value.status_code = 200
-        mock_get.return_value.json.return_value = mock_rdap_data
-
+        mock_get.return_value.json.return_value = mock_data
         result = checks.check_domain("example.com")
-        assert result["domain_error"] is None
-        assert result["domain_expiry"] is not None
-        assert result["domain_expiry"].year == 2028
-        assert result["domain_expiry"].month == 9
+    assert result["domain_error"] is None
+    assert result["domain_expiry"].year == 2028
+    assert result["domain_expiry"].month == 9

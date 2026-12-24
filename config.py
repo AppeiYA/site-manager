@@ -3,21 +3,19 @@ config.py
 ---------
 Central configuration for the website monitor.
 
-Edit SITES to add/remove websites. Everything else can be tuned
-via environment variables (see .env.example).
+All secrets must be provided via environment variables.  The application
+refuses to start if any required variable is missing or too weak.
 """
 
 import os
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
 # ---------------------------------------------------------------------------
-# Websites to monitor
-# name  -> friendly name used in reports
-# url   -> full URL used for the HTTP/SSL check
-# domain-> bare hostname used for the WHOIS domain-expiry check
+# Websites to monitor (seeded into the DB on first run if the table is empty)
 # ---------------------------------------------------------------------------
 SITES = [
     {"name": "Adeajala Ministries", "url": "https://adeajalaministries.org", "domain": "adeajalaministries.org"},
@@ -42,89 +40,98 @@ SITES = [
 ]
 
 # ---------------------------------------------------------------------------
-# Thresholds / behaviour (overridable via environment variables)
+# Thresholds / behaviour
 # ---------------------------------------------------------------------------
-# A response slower than this (seconds) is flagged as "slow" in reports.
 SLOW_RESPONSE_THRESHOLD = float(os.getenv("SLOW_RESPONSE_THRESHOLD", "3.0"))
-
-# HTTP request timeout (seconds).
 HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "10"))
-
-# A domain/SSL cert expiring within this many days is called out in the
-# daily report (and highlighted in red).
 EXPIRY_WARNING_DAYS = int(os.getenv("EXPIRY_WARNING_DAYS", "7"))
-
-# Day of week the weekly summary report goes out. 0 = Monday ... 6 = Sunday.
-WEEKLY_REPORT_DAY = int(os.getenv("WEEKLY_REPORT_DAY", "6"))  # default: Sunday
+WEEKLY_REPORT_DAY = int(os.getenv("WEEKLY_REPORT_DAY", "6"))  # 0=Mon … 6=Sun
 
 # ---------------------------------------------------------------------------
-# Email / SMTP settings — all read from environment variables so no
-# secrets live in source control.
+# Email / SMTP
 # ---------------------------------------------------------------------------
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "465"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+EMAIL_FROM = os.getenv("EMAIL_FROM", "")
+EMAIL_TO = os.getenv("EMAIL_TO", "")
 
-SMTP_USERNAME = os.getenv("SMTP_USERNAME", "akintoyepeterpemmanuel@gmail.com")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # Gmail "App Password"
-EMAIL_FROM = os.getenv("EMAIL_FROM", "akintoyepeterpemmanuel@gmail.com")
-EMAIL_TO = os.getenv("EMAIL_TO", "appeimisic@gmail.com")
-
-# Gmail API OAuth 2.0 Settings
+# Gmail OAuth 2.0
 GMAIL_CLIENT_ID = os.getenv("GMAIL_CLIENT_ID", "")
 GMAIL_CLIENT_SECRET = os.getenv("GMAIL_CLIENT_SECRET", "")
-GMAIL_REFRESH_TOKEN = os.getenv("GMAIL_REFRESH_TOKEN", "")
-OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "https://site-manager-wdoa.onrender.com/oauth2callback")
-
+OAUTH_REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "")
 
 # ---------------------------------------------------------------------------
 # Storage
 # ---------------------------------------------------------------------------
-# Defaults to local PostgreSQL database 'site_monitor'.
-# Can be overridden via DATABASE_URL environment variable.
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2:///site_monitor")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
 elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-
 # ---------------------------------------------------------------------------
 # Authentication & Security
 # ---------------------------------------------------------------------------
-# PIN required to access the dashboard and execute actions (e.g. sending email)
-ACCESS_PIN = os.getenv("ACCESS_PIN", "TraceWorKa1234$")
-SECRET_KEY = os.getenv("SECRET_KEY", "site-monitor-secure-salt-key-default")
-SESSION_COOKIE_NAME = "site_monitor_session"
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+# 256-bit Fernet key for encrypting OAuth refresh tokens at rest.
+# Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY", "")
+SESSION_COOKIE_NAME = "sm_session"
 SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "7"))
 
+# First admin — seeded from this address on first login.
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+
 # ---------------------------------------------------------------------------
-# Assessment Providers & Threat Intelligence (All Optional with Graceful Fallback)
+# Assessment providers
 # ---------------------------------------------------------------------------
 def _env_bool(name: str, default: str = "false") -> bool:
     return os.getenv(name, default).strip().lower() in ("true", "1", "yes")
 
 
 def _env_str(name: str, default: str = "") -> str:
-    """Read a string value and strip accidental whitespace from copied keys."""
     return os.getenv(name, default).strip()
 
 
-# Availability & Uptime (UptimeRobot - Keep)
 UPTIMEROBOT_API_KEY = _env_str("UPTIMEROBOT_API_KEY")
-
-# Website Performance (Google PageSpeed Insights)
 PAGESPEED_API_KEY = _env_str("PAGESPEED_API_KEY")
-
-# Malware, Reputation & Threat Detection (VirusTotal - Keep; urlscan.io & Sucuri - Optional)
 VIRUSTOTAL_API_KEY = _env_str("VIRUSTOTAL_API_KEY")
 URLSCAN_API_KEY = _env_str("URLSCAN_API_KEY")
 SUCURI_ENABLED = _env_bool("SUCURI_ENABLED", "true")
-
-# SSL/TLS Deep Assessment (Qualys SSL Labs - Keep)
 SSLLABS_ENABLED = _env_bool("SSLLABS_ENABLED", "true")
-
-# Vulnerability Assessment (OWASP ZAP - Optional & requires explicit authorization)
 ZAP_ENABLED = _env_bool("ZAP_ENABLED", "false")
 ZAP_API_URL = _env_str("ZAP_API_URL", "http://localhost:8080")
 ZAP_API_KEY = _env_str("ZAP_API_KEY")
 ZAP_AUTHORIZED = _env_bool("ZAP_AUTHORIZED", "false")
+
+
+# ---------------------------------------------------------------------------
+# Startup validation — called once from app.py lifespan and from run_daily.py
+# ---------------------------------------------------------------------------
+_REQUIRED: list[tuple[str, str, int]] = [
+    # (config attr, env var name, min length)
+    ("SECRET_KEY",          "SECRET_KEY",          32),
+    ("TOKEN_ENCRYPTION_KEY","TOKEN_ENCRYPTION_KEY", 32),
+    ("ADMIN_EMAIL",         "ADMIN_EMAIL",           5),
+    ("GMAIL_CLIENT_ID",     "GMAIL_CLIENT_ID",       10),
+    ("GMAIL_CLIENT_SECRET", "GMAIL_CLIENT_SECRET",   5),
+]
+
+
+def validate_required_env() -> None:
+    """Raise RuntimeError listing every missing or weak required variable."""
+    missing = []
+    for attr, env_var, min_len in _REQUIRED:
+        value = globals().get(attr, "")
+        if not value or len(value) < min_len:
+            missing.append(
+                f"  {env_var} — missing or too short (need >= {min_len} chars)"
+            )
+    if missing:
+        lines = "\n".join(missing)
+        raise RuntimeError(
+            f"Application cannot start. Set these environment variables:\n{lines}\n\n"
+            "See .env.example for instructions."
+        )

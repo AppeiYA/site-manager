@@ -265,7 +265,12 @@ def test_assessment_persistence_enum_values_and_history():
     history = db.get_assessment_history(site_name, limit=5)
     assert len(history) >= 2
 
-    client = TestClient(app, headers={"X-Access-Pin": config.ACCESS_PIN})
+    # PIN auth removed — use a session cookie.
+    from auth import create_session_token as _cst
+    test_admin = db.create_or_update_user(
+        email="optional_test_admin@example.com", name="Test Admin", role="admin"
+    )
+    client = TestClient(app, cookies={config.SESSION_COOKIE_NAME: _cst(test_admin["id"])})
     resp = client.get(f"/api/assessments/{site_name}/history")
     assert resp.status_code == 200
     assert resp.json()["total"] >= 2

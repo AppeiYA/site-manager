@@ -322,7 +322,15 @@ def test_assessment_endpoints_and_db():
     run_id = db.save_assessment_report(report_dict)
     assert run_id is not None
 
-    client = TestClient(app, headers={"X-Access-Pin": config.ACCESS_PIN})
+    # Create a test admin and use a session cookie — PIN auth has been removed.
+    import db as _db
+    from auth import create_session_token as _cst
+    import config as _cfg
+    test_admin = _db.create_or_update_user(
+        email="assess_test_admin@example.com", name="Test Admin", role="admin"
+    )
+    session_token = _cst(test_admin["id"])
+    client = TestClient(app, cookies={_cfg.SESSION_COOKIE_NAME: session_token})
 
     # Test GET /api/assessments
     resp = client.get("/api/assessments")

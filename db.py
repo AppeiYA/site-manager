@@ -1,10 +1,18 @@
 """
 db.py
 -----
-Storage layer using PostgreSQL (or SQLite as fallback).
-Every check run is stored as a row in `check_results` so the weekly
-report can be built by querying the last 7 days of history.
-Generated PDF reports and sent history are stored in `report_history`.
+Storage layer using PostgreSQL (or SQLite as fallback for local dev/tests).
+
+Schema changes in this release
+--------------------------------
+- ``users``        — email, name, role (admin/member), is_active, timestamps.
+- ``oauth_tokens`` — now carries a ``user_id`` FK and stores an *encrypted*
+                     refresh token (plaintext never touches the DB).
+- ``monitored_sites`` — unchanged.
+- All other tables   — unchanged.
+
+Alembic manages migrations; create_all is intentionally kept for SQLite
+(test/dev) only.  In production (PostgreSQL) Alembic must be run explicitly.
 """
 
 import os
@@ -15,13 +23,34 @@ from datetime import datetime, timedelta, timezone
 
 from urllib.parse import urlparse
 from sqlalchemy import (
-    create_engine, Column, Integer, String, Float, Boolean, DateTime, LargeBinary, Text
+    Boolean, Column, DateTime, Float, ForeignKey,
+    Integer, LargeBinary, String, Text, create_engine,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 import config
 
 Base = declarative_base()
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String, nullable=False, unique=True, index=True)
+    name = Column(String, nullable=True)
+    role = Column(String, nullable=False, default="member")   # "admin" | "member"
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
 
 
 class MonitoredSite(Base):
@@ -61,21 +90,27 @@ class ReportHistory(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
-    report_type = Column(String)  # "Daily" or "Weekly"
+    report_type = Column(String)       # "Daily" or "Weekly"
     recipient = Column(String)
     pdf_path = Column(String)
     pdf_bytes = Column(LargeBinary, nullable=True)
-    status = Column(String)  # "SENT", "CANCELLED", etc.
+    status = Column(String)            # "SENT", "CANCELLED", etc.
 
 
 class OAuthToken(Base):
+    """One row per authenticated user. Refresh token is stored encrypted."""
     __tablename__ = "oauth_tokens"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, unique=True, index=True)
     access_token = Column(String, nullable=True)
-    refresh_token = Column(String, nullable=True)
+    # Fernet-encrypted refresh token; never stored in plaintext.
+    refresh_token_enc = Column(String, nullable=True)
     expires_at = Column(DateTime, nullable=True)
-    user_email = Column(String, nullable=True)
+    # Scopes granted — stored as space-separated string.
+    scopes = Column(String, nullable=True)
+    # Whether Gmail permission was successfully granted.
+    gmail_granted = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -120,31 +155,66 @@ class AssessmentFindingRecord(Base):
     provider = Column(String)
 
 
-try:
-    _engine = create_engine(config.DATABASE_URL)
-    Base.metadata.create_all(_engine)
-except Exception:
-    # Fallback to local SQLite if PostgreSQL connection fails
-    os.makedirs("data", exist_ok=True)
-    _engine = create_engine("sqlite:///data/monitor.db")
+# ---------------------------------------------------------------------------
+# Engine — PostgreSQL in production, SQLite for local dev/tests
+# ---------------------------------------------------------------------------
+
+def _create_engine_with_fallback():
+    """
+    Try to connect to the configured DATABASE_URL.
+    In production (non-SQLite URL) a failure is fatal.
+    For local dev/testing, fall back to SQLite so tests can run offline.
+    """
+    url = config.DATABASE_URL
+    is_sqlite = url.startswith("sqlite")
+
+    try:
+        engine = create_engine(url)
+        # Lightweight connectivity check
+        with engine.connect():
+            pass
+        return engine
+    except Exception as exc:
+        if is_sqlite:
+            raise  # SQLite errors are always real
+        # PostgreSQL not reachable — only allow fallback when explicitly in dev mode
+        if os.getenv("ALLOW_SQLITE_FALLBACK", "0").lower() in ("1", "true", "yes"):
+            import warnings
+            warnings.warn(
+                f"PostgreSQL connection failed ({exc}). "
+                "Falling back to SQLite (ALLOW_SQLITE_FALLBACK=1).",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            os.makedirs("data", exist_ok=True)
+            return create_engine("sqlite:///data/monitor.db")
+        raise RuntimeError(
+            f"Database connection failed and ALLOW_SQLITE_FALLBACK is not set: {exc}"
+        ) from exc
+
+
+_engine = _create_engine_with_fallback()
+# create_all is safe for SQLite (dev/test); in Postgres, Alembic owns the schema.
+if str(_engine.url).startswith("sqlite"):
     Base.metadata.create_all(_engine)
 
 Session = sessionmaker(bind=_engine)
 
-# SQLite does not handle concurrent writers gracefully. Assessment runs execute
-# in a thread pool, so serialize the relatively small persistence transaction.
+# SQLite does not handle concurrent writers well; serialize assessment writes.
 _assessment_write_lock = threading.Lock()
 
 
+# ---------------------------------------------------------------------------
+# Utilities
+# ---------------------------------------------------------------------------
+
 def _enum_value(value, default=None):
-    """Return the raw value for Enum members, or the value itself."""
     if value is None:
         return default
     return getattr(value, "value", value)
 
 
 def _finding_to_dict(finding) -> dict:
-    """Normalize a finding object or mapping for API/JSON output."""
     if isinstance(finding, dict):
         data = finding
     else:
@@ -161,7 +231,6 @@ def _finding_to_dict(finding) -> dict:
 
 
 def _assessment_to_dict(run: AssessmentRun) -> dict:
-    """Serialize an AssessmentRun row (without findings)."""
     categories = {}
     if run.categories_json:
         try:
@@ -187,8 +256,221 @@ def _assessment_to_dict(run: AssessmentRun) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Users
+# ---------------------------------------------------------------------------
+
+def get_user_by_email(email: str) -> dict | None:
+    session = Session()
+    try:
+        row = session.query(User).filter(User.email == email.lower().strip()).first()
+        if not row:
+            return None
+        return _user_to_dict(row)
+    finally:
+        session.close()
+
+
+def get_user_by_id(user_id: int) -> dict | None:
+    session = Session()
+    try:
+        row = session.query(User).filter(User.id == user_id).first()
+        if not row:
+            return None
+        return _user_to_dict(row)
+    finally:
+        session.close()
+
+
+def _user_to_dict(row: User) -> dict:
+    return {
+        "id": row.id,
+        "email": row.email,
+        "name": row.name,
+        "role": row.role,
+        "is_active": row.is_active,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def create_or_update_user(email: str, name: str | None = None, role: str = "member") -> dict:
+    """
+    Upsert a user record.  Called after a successful Google sign-in for a
+    pre-approved email.  If the user already exists their name is refreshed
+    but role and is_active are left unchanged.
+    """
+    session = Session()
+    try:
+        email = email.lower().strip()
+        row = session.query(User).filter(User.email == email).first()
+        if row is None:
+            row = User(email=email, name=name, role=role, is_active=True)
+            session.add(row)
+        else:
+            if name:
+                row.name = name
+            row.updated_at = datetime.now(timezone.utc)
+        session.commit()
+        session.refresh(row)
+        return _user_to_dict(row)
+    finally:
+        session.close()
+
+
+def seed_admin_if_missing() -> None:
+    """Create the first admin user from ADMIN_EMAIL if no users exist yet."""
+    if not config.ADMIN_EMAIL:
+        return
+    session = Session()
+    try:
+        count = session.query(User).count()
+        if count == 0:
+            session.add(User(
+                email=config.ADMIN_EMAIL.lower().strip(),
+                name="Admin",
+                role="admin",
+                is_active=True,
+            ))
+            session.commit()
+    finally:
+        session.close()
+
+
+def admin_exists() -> bool:
+    session = Session()
+    try:
+        return session.query(User).filter(User.role == "admin").count() > 0
+    finally:
+        session.close()
+
+
+# ---------------------------------------------------------------------------
+# OAuth tokens (per-user, encrypted)
+# ---------------------------------------------------------------------------
+
+def save_oauth_tokens(
+    user_id: int,
+    access_token: str | None,
+    refresh_token_plaintext: str | None,
+    expires_in: int | None = None,
+    scopes: str | None = None,
+    gmail_granted: bool = True,
+) -> None:
+    """
+    Persist OAuth tokens for a user.
+    The refresh token is encrypted before storage; the plaintext is never saved.
+    """
+    from auth import encrypt_token  # import here to avoid circular at module load
+
+    session = Session()
+    try:
+        token = session.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        if not token:
+            token = OAuthToken(user_id=user_id)
+            session.add(token)
+
+        if access_token:
+            token.access_token = access_token
+        if refresh_token_plaintext:
+            token.refresh_token_enc = encrypt_token(refresh_token_plaintext)
+        if expires_in:
+            token.expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+        if scopes:
+            token.scopes = scopes
+        token.gmail_granted = gmail_granted
+        token.updated_at = datetime.now(timezone.utc)
+        session.commit()
+    finally:
+        session.close()
+
+
+def get_oauth_tokens(user_id: int) -> dict | None:
+    """
+    Retrieve OAuth token record for a user.
+    Returns the refresh token in *plaintext* (decrypted here, never stored plain).
+    """
+    from auth import decrypt_token
+
+    session = Session()
+    try:
+        token = session.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        if not token:
+            return None
+
+        refresh_plaintext = None
+        if token.refresh_token_enc:
+            try:
+                refresh_plaintext = decrypt_token(token.refresh_token_enc)
+            except Exception:
+                refresh_plaintext = None  # token was tampered or key changed
+
+        return {
+            "access_token": token.access_token,
+            "refresh_token": refresh_plaintext,
+            "expires_at": token.expires_at,
+            "scopes": token.scopes,
+            "gmail_granted": token.gmail_granted,
+            "updated_at": token.updated_at,
+        }
+    finally:
+        session.close()
+
+
+def update_access_token(user_id: int, access_token: str, expires_in: int) -> None:
+    """Update only the access token after a refresh, without touching the refresh token."""
+    session = Session()
+    try:
+        token = session.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        if token:
+            token.access_token = access_token
+            token.expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+            token.updated_at = datetime.now(timezone.utc)
+            session.commit()
+    finally:
+        session.close()
+
+
+def revoke_oauth_tokens(user_id: int) -> None:
+    """Clear all tokens for a user (e.g. when Gmail permission is revoked)."""
+    session = Session()
+    try:
+        token = session.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        if token:
+            token.access_token = None
+            token.refresh_token_enc = None
+            token.gmail_granted = False
+            token.updated_at = datetime.now(timezone.utc)
+            session.commit()
+    finally:
+        session.close()
+
+
+def get_sender_token() -> dict | None:
+    """
+    Return the token dict for the designated scheduled-report sender.
+    For Phase 1 that is the first active admin; Phase 2 will add a picker.
+    """
+    session = Session()
+    try:
+        admin = (
+            session.query(User)
+            .filter(User.role == "admin", User.is_active == True)
+            .order_by(User.id)
+            .first()
+        )
+        if not admin:
+            return None
+    finally:
+        session.close()
+
+    return get_oauth_tokens(admin.id)
+
+
+# ---------------------------------------------------------------------------
+# Sites
+# ---------------------------------------------------------------------------
+
 def get_all_sites() -> list[dict]:
-    """Retrieve all monitored sites from DB (seeds with config defaults if empty)."""
     session = Session()
     try:
         rows = session.query(MonitoredSite).order_by(MonitoredSite.id).all()
@@ -203,7 +485,6 @@ def get_all_sites() -> list[dict]:
 
 
 def add_site(name: str, url: str, domain: str | None = None) -> dict:
-    """Add a new website to DB with normalized URL & extracted domain."""
     session = Session()
     try:
         url_clean = url.strip()
@@ -231,7 +512,6 @@ def add_site(name: str, url: str, domain: str | None = None) -> dict:
 
 
 def delete_site(site_id: int) -> bool:
-    """Remove a site from monitoring by ID."""
     session = Session()
     try:
         site = session.query(MonitoredSite).filter(MonitoredSite.id == site_id).first()
@@ -244,51 +524,11 @@ def delete_site(site_id: int) -> bool:
         session.close()
 
 
-
-def save_oauth_tokens(access_token: str | None, refresh_token: str | None, expires_in: int | None = None, user_email: str | None = None) -> None:
-    """Save or update single persistent OAuth token record in DB."""
-    session = Session()
-    try:
-        token = session.query(OAuthToken).first()
-        if not token:
-            token = OAuthToken()
-            session.add(token)
-
-        if access_token:
-            token.access_token = access_token
-        if refresh_token:
-            token.refresh_token = refresh_token
-        if expires_in:
-            token.expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-        if user_email:
-            token.user_email = user_email
-            
-        token.updated_at = datetime.now(timezone.utc)
-        session.commit()
-    finally:
-        session.close()
-
-
-def get_oauth_tokens() -> dict | None:
-    """Retrieve existing OAuth tokens from DB."""
-    session = Session()
-    try:
-        token = session.query(OAuthToken).first()
-        if not token:
-            return None
-        return {
-            "access_token": token.access_token,
-            "refresh_token": token.refresh_token,
-            "expires_at": token.expires_at,
-            "user_email": token.user_email,
-            "updated_at": token.updated_at
-        }
-    finally:
-        session.close()
-
+# ---------------------------------------------------------------------------
+# Check results
+# ---------------------------------------------------------------------------
 
 def save_results(results: list[dict]) -> None:
-    """Persist one run's worth of check results."""
     session = Session()
     try:
         for r in results:
@@ -310,28 +550,6 @@ def save_results(results: list[dict]) -> None:
         session.close()
 
 
-def save_report_history(report_type: str, recipient: str, pdf_path: str, status: str = "SENT") -> None:
-    """Save record and raw PDF bytes to PostgreSQL."""
-    session = Session()
-    try:
-        pdf_bytes = None
-        if pdf_path and os.path.exists(pdf_path):
-            with open(pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-
-        record = ReportHistory(
-            report_type=report_type,
-            recipient=recipient,
-            pdf_path=pdf_path,
-            pdf_bytes=pdf_bytes,
-            status=status
-        )
-        session.add(record)
-        session.commit()
-    finally:
-        session.close()
-
-
 def get_results_since(since: datetime) -> list[CheckResult]:
     session = Session()
     try:
@@ -346,12 +564,35 @@ def get_results_since(since: datetime) -> list[CheckResult]:
 
 
 def get_today_results() -> list[CheckResult]:
-    start_of_day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    return get_results_since(start_of_day)
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return get_results_since(start)
 
 
 def get_week_results() -> list[CheckResult]:
     return get_results_since(datetime.now(timezone.utc) - timedelta(days=7))
+
+
+# ---------------------------------------------------------------------------
+# Report history
+# ---------------------------------------------------------------------------
+
+def save_report_history(report_type: str, recipient: str, pdf_path: str, status: str = "SENT") -> None:
+    session = Session()
+    try:
+        pdf_bytes = None
+        if pdf_path and os.path.exists(pdf_path):
+            with open(pdf_path, "rb") as f:
+                pdf_bytes = f.read()
+        session.add(ReportHistory(
+            report_type=report_type,
+            recipient=recipient,
+            pdf_path=pdf_path,
+            pdf_bytes=pdf_bytes,
+            status=status,
+        ))
+        session.commit()
+    finally:
+        session.close()
 
 
 def get_recent_reports(limit: int = 20) -> list[dict]:
@@ -371,7 +612,7 @@ def get_recent_reports(limit: int = 20) -> list[dict]:
                 "recipient": r.recipient,
                 "pdf_path": r.pdf_path,
                 "status": r.status,
-                "size_bytes": len(r.pdf_bytes) if r.pdf_bytes else 0
+                "size_bytes": len(r.pdf_bytes) if r.pdf_bytes else 0,
             }
             for r in records
         ]
@@ -379,8 +620,11 @@ def get_recent_reports(limit: int = 20) -> list[dict]:
         session.close()
 
 
+# ---------------------------------------------------------------------------
+# Assessment persistence (unchanged logic, kept here for completeness)
+# ---------------------------------------------------------------------------
+
 def _json_safe(value):
-    """Recursively convert Enums, datetimes, and model objects to JSON-safe values."""
     if isinstance(value, Enum):
         return value.value
     if hasattr(value, "model_dump"):
@@ -395,7 +639,6 @@ def _json_safe(value):
 
 
 def _serialize_categories(categories: dict) -> dict:
-    """Convert CategoryResult models (and nested models) into JSON-safe dicts."""
     serializable = {}
     for key, value in (categories or {}).items():
         if hasattr(value, "model_dump"):
@@ -405,10 +648,8 @@ def _serialize_categories(categories: dict) -> dict:
 
 
 def _combined_security_score(category_scores: dict) -> float | None:
-    """Read the combined security score, falling back to the two sub-categories."""
     if category_scores.get("security") is not None:
         return category_scores.get("security")
-
     http_score = category_scores.get("http_security")
     vuln_score = category_scores.get("vulnerability")
     if http_score is not None and vuln_score is not None:
@@ -417,7 +658,6 @@ def _combined_security_score(category_scores: dict) -> float | None:
 
 
 def save_assessment_report(report_data: dict) -> int:
-    """Save an overall assessment report and its findings to the database."""
     category_scores = report_data.get("category_scores", {}) or {}
     category_statuses = report_data.get("category_statuses", {}) or {}
     categories = _serialize_categories(report_data.get("categories", {}) or {})
@@ -446,19 +686,17 @@ def save_assessment_report(report_data: dict) -> int:
             session.flush()
 
             for f in findings:
-                session.add(
-                    AssessmentFindingRecord(
-                        run_id=run.id,
-                        site_name=report_data["site_name"],
-                        category=f["category"],
-                        severity=f["severity"],
-                        description=f["description"],
-                        affected_component=f["affected_component"],
-                        evidence=str(f["evidence"]) if f["evidence"] is not None else None,
-                        remediation=str(f["remediation"]) if f["remediation"] is not None else None,
-                        provider=f["provider"],
-                    )
-                )
+                session.add(AssessmentFindingRecord(
+                    run_id=run.id,
+                    site_name=report_data["site_name"],
+                    category=f["category"],
+                    severity=f["severity"],
+                    description=f["description"],
+                    affected_component=f["affected_component"],
+                    evidence=str(f["evidence"]) if f["evidence"] is not None else None,
+                    remediation=str(f["remediation"]) if f["remediation"] is not None else None,
+                    provider=f["provider"],
+                ))
 
             session.commit()
             return run.id
@@ -488,7 +726,6 @@ def _findings_for_run(session, run_id: int) -> list[dict]:
 
 
 def get_latest_assessments(include_findings: bool = True) -> list[dict]:
-    """Retrieve the latest assessment run for every site that has been assessed."""
     session = Session()
     try:
         site_names = [
@@ -509,7 +746,6 @@ def get_latest_assessments(include_findings: bool = True) -> list[dict]:
             data = _assessment_to_dict(latest)
             data["findings"] = _findings_for_run(session, latest.id) if include_findings else []
             results.append(data)
-
         results.sort(
             key=lambda item: (item.get("overall_score") is None, item.get("site_name", "").lower())
         )
@@ -519,7 +755,6 @@ def get_latest_assessments(include_findings: bool = True) -> list[dict]:
 
 
 def get_latest_assessment_for_site(site_name: str) -> dict | None:
-    """Retrieve the latest assessment run for a single site."""
     session = Session()
     try:
         latest = (
@@ -530,7 +765,6 @@ def get_latest_assessment_for_site(site_name: str) -> dict | None:
         )
         if not latest:
             return None
-
         data = _assessment_to_dict(latest)
         data["findings"] = _findings_for_run(session, latest.id)
         return data
@@ -539,7 +773,6 @@ def get_latest_assessment_for_site(site_name: str) -> dict | None:
 
 
 def get_assessment_history(site_name: str, limit: int = 30) -> list[dict]:
-    """Retrieve recent assessment snapshots for trend charts and history views."""
     session = Session()
     try:
         runs = (
