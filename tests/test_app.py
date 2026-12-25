@@ -191,6 +191,16 @@ def test_login_page_shows_error_for_inactive(client):
     assert "deactivated" in res.text.lower()
 
 
+def test_startup_schema_upgrade_targets_alembic_head():
+    from app import _upgrade_database_schema
+
+    with patch("alembic.command.upgrade") as upgrade:
+        _upgrade_database_schema()
+
+    upgrade.assert_called_once()
+    assert upgrade.call_args.args[1] == "head"
+
+
 # ============================================================================
 # OAuth callback — state / PKCE validation
 # ============================================================================

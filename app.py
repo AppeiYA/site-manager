@@ -65,10 +65,22 @@ logger = logging.getLogger("site_monitor_gui")
 scheduler = BackgroundScheduler(timezone="UTC")
 
 
+def _upgrade_database_schema() -> None:
+    """Apply pending Alembic migrations before startup code accesses tables."""
+    from alembic import command
+    from alembic.config import Config as AlembicConfig
+
+    alembic_config = AlembicConfig(os.path.join(os.path.dirname(__file__), "alembic.ini"))
+    command.upgrade(alembic_config, "head")
+
+
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI):
     # Refuse to start if required env vars are absent
     config.validate_required_env()
+
+    # Ensure the runtime DATABASE_URL has the current schema before querying it.
+    _upgrade_database_schema()
 
     # Seed the first admin if the users table is empty
     db.seed_admin_if_missing()
