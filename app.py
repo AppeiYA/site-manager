@@ -501,6 +501,9 @@ def oauth2callback(
         if not db.admin_exists() and config.ADMIN_EMAIL.lower().strip() == email:
             user = db.create_or_update_user(email=email, name=name, role="admin")
             logger.info("Bootstrap: first admin created for %s.", email)
+        elif email in config.ALLOWED_EMAILS:
+            user = db.create_or_update_user(email=email, name=name, role="member")
+            logger.info("Allowlisted member created for %s.", email)
         else:
             logger.warning("Sign-in rejected for unlisted email: %s", email)
             return RedirectResponse(url="/login?error=not_authorised", status_code=303)
@@ -928,20 +931,24 @@ def trigger_assessments(
         return {"status": "busy", "message": "A monitoring run is already in progress."}
 
     if site_name:
-        from checks import assess_single_site
-
         target = next(
             (s for s in db.get_all_sites() if s["name"].lower() == site_name.lower()),
             None,
         )
         if not target:
             raise HTTPException(status_code=404, detail=f"No site named '{site_name}'.")
+        if not runner.try_acquire_run_lock():
+            return {"status": "busy", "message": "A monitoring run is already in progress."}
+
+        from checks import assess_single_site
 
         def _run_single():
             try:
                 assess_single_site(target)
             except Exception as exc:
                 logger.error("Assessment error for %s: %s", site_name, exc)
+            finally:
+                runner.release_run_lock()
 
         background_tasks.add_task(_run_single)
         return {"status": "started", "message": f"Assessment started for {target['name']}."}

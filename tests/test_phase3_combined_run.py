@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTasks
 
 import config
 import db
@@ -135,6 +136,33 @@ def test_combined_run_prevents_overlapping_runs():
             if not runner.is_run_active():
                 break
             time.sleep(0.05)
+
+    assert not runner.is_run_active()
+
+
+def test_single_site_assessment_holds_shared_run_lock():
+    from app import trigger_assessments
+
+    site = {"id": 1, "name": "Single Site", "url": "https://single.example.com"}
+    background_tasks = BackgroundTasks()
+    with patch("app.db.get_all_sites", return_value=[site]), \
+         patch("checks.assess_single_site", return_value={"site_name": site["name"]}):
+        outcome = trigger_assessments(
+            background_tasks=background_tasks,
+            site_name=site["name"],
+            user={"email": "admin@example.com"},
+        )
+        assert outcome["status"] == "started"
+        assert runner.is_run_active()
+
+        busy = trigger_assessments(
+            background_tasks=BackgroundTasks(),
+            site_name=site["name"],
+            user={"email": "admin@example.com"},
+        )
+        assert busy["status"] == "busy"
+
+        background_tasks.tasks[0].func()
 
     assert not runner.is_run_active()
 

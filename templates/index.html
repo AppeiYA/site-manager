@@ -704,7 +704,11 @@
       .assessment-bar-fill {
         height: 100%;
         border-radius: 999px;
-        background: linear-gradient(90deg, var(--accent-cyan), var(--accent-blue));
+        background: linear-gradient(
+          90deg,
+          var(--accent-cyan),
+          var(--accent-blue)
+        );
       }
       .assessment-findings {
         border-top: 1px solid var(--border-glass);
@@ -766,7 +770,9 @@
         overflow: hidden;
         display: flex;
         flex-direction: column;
-        transition: border-color 0.2s ease, transform 0.2s ease;
+        transition:
+          border-color 0.2s ease,
+          transform 0.2s ease;
       }
       .site-card:hover {
         border-color: var(--border-glow);
@@ -775,7 +781,11 @@
       .site-snapshot {
         position: relative;
         height: 150px;
-        background: linear-gradient(135deg, rgba(30, 41, 59, 0.9), rgba(15, 23, 42, 0.95));
+        background: linear-gradient(
+          135deg,
+          rgba(30, 41, 59, 0.9),
+          rgba(15, 23, 42, 0.95)
+        );
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1085,11 +1095,24 @@
             <strong id="nextRunDisplay">Loading...</strong>
           </div>
           {% if current_user %}
-          <div class="meta-box" id="currentUserBadge" style="display: flex; align-items: center; gap: 0.5rem;">
-            <i class="fa-solid fa-circle-user" style="color: var(--accent-cyan)"></i>
+          <div
+            class="meta-box"
+            id="currentUserBadge"
+            style="display: flex; align-items: center; gap: 0.5rem"
+          >
+            <i
+              class="fa-solid fa-circle-user"
+              style="color: var(--accent-cyan)"
+            ></i>
             <span>
-              <strong id="currentUserName">{{ current_user.name or current_user.email }}</strong>
-              <span id="currentUserEmail" style="color: var(--text-muted); font-size: 0.78rem;">({{ current_user.email }})</span>
+              <strong id="currentUserName"
+                >{{ current_user.name or current_user.email }}</strong
+              >
+              <span
+                id="currentUserEmail"
+                style="color: var(--text-muted); font-size: 0.78rem"
+                >({{ current_user.email }})</span
+              >
             </span>
             <span
               id="currentUserRole"
@@ -1102,7 +1125,8 @@
                 color: {% if current_user.role == 'admin' %}#c4b5fd{% else %}#93c5fd{% endif %};
                 border: 1px solid {% if current_user.role == 'admin' %}rgba(139, 92, 246, 0.4){% else %}rgba(59, 130, 246, 0.35){% endif %};
               "
-            >{{ current_user.role }}</span>
+              >{{ current_user.role }}</span
+            >
           </div>
           {% endif %}
           <a
@@ -1230,28 +1254,65 @@
           margin-bottom: 1.5rem;
         "
       >
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
-          <strong id="runProgressTitle" style="font-size: 0.9rem; color: var(--accent-cyan);">
-            <i class="fa-solid fa-spinner fa-spin"></i> Running checks and assessments...
+        <div
+          style="
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.65rem;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+          "
+        >
+          <strong
+            id="runProgressTitle"
+            style="font-size: 0.9rem; color: var(--accent-cyan)"
+          >
+            <i class="fa-solid fa-spinner fa-spin"></i> Running checks and
+            assessments...
           </strong>
-          <span id="runProgressSummary" style="font-size: 0.78rem; color: var(--text-muted);"></span>
+          <span
+            id="runProgressSummary"
+            style="font-size: 0.78rem; color: var(--text-muted)"
+          ></span>
         </div>
         <div
           id="runProgressSites"
-          style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.5rem;"
+          style="
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 0.5rem;
+          "
         ></div>
       </div>
 
       <!-- Table / Grid Card -->
       <div class="table-card">
-        <div class="table-header" style="flex-wrap: wrap; gap: 0.75rem;">
+        <div class="table-header" style="flex-wrap: wrap; gap: 0.75rem">
           <h3>Live Site Status</h3>
-          <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              gap: 0.75rem;
+              flex-wrap: wrap;
+            "
+          >
             <div class="view-toggle" role="group" aria-label="View mode">
-              <button type="button" class="view-toggle-btn" id="btnViewGrid" data-view="grid">
+              <button
+                type="button"
+                class="view-toggle-btn"
+                id="btnViewGrid"
+                data-view="grid"
+              >
                 <i class="fa-solid fa-grip"></i> Grid
               </button>
-              <button type="button" class="view-toggle-btn" id="btnViewTable" data-view="table">
+              <button
+                type="button"
+                class="view-toggle-btn"
+                id="btnViewTable"
+                data-view="table"
+              >
                 <i class="fa-solid fa-table-list"></i> Table
               </button>
             </div>
@@ -1268,12 +1329,19 @@
         </div>
 
         <div id="sitesGridView" class="sites-grid">
-          <div style="grid-column: 1 / -1; text-align: center; padding: 2rem; color: var(--text-muted);">
+          <div
+            style="
+              grid-column: 1 / -1;
+              text-align: center;
+              padding: 2rem;
+              color: var(--text-muted);
+            "
+          >
             Loading site data...
           </div>
         </div>
 
-        <div id="sitesTableView" style="overflow-x: auto; display: none;">
+        <div id="sitesTableView" style="overflow-x: auto; display: none">
           <table>
             <thead>
               <tr>
@@ -1315,12 +1383,25 @@
               ></i>
               Health, Performance &amp; Security Assessments
             </h3>
-            <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px">
-              Availability, Core Web Vitals, DNS/email security, TLS,
-              technology fingerprinting and multi-engine threat intelligence.
+            <p
+              style="
+                font-size: 0.78rem;
+                color: var(--text-muted);
+                margin-top: 4px;
+              "
+            >
+              Availability, Core Web Vitals, DNS/email security, TLS, technology
+              fingerprinting and multi-engine threat intelligence.
             </p>
           </div>
-          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap">
+          <div
+            style="
+              display: flex;
+              gap: 0.5rem;
+              align-items: center;
+              flex-wrap: wrap;
+            "
+          >
             <button class="btn btn-secondary" onclick="fetchAssessments()">
               <i class="fa-solid fa-rotate"></i> Refresh
             </button>
@@ -1343,14 +1424,27 @@
       {% if current_user and current_user.role == 'admin' %}
       <!-- Admin Section: Users, Scheduled Sender & Audit Log -->
       <div class="assessment-card" id="adminSection">
-        <div class="table-header" style="margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
+        <div
+          class="table-header"
+          style="margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem"
+        >
           <div>
             <h3>
-              <i class="fa-solid fa-users-gear" style="color: var(--accent-purple); margin-right: 6px"></i>
+              <i
+                class="fa-solid fa-users-gear"
+                style="color: var(--accent-purple); margin-right: 6px"
+              ></i>
               Admin: Accounts, Scheduled Sender &amp; Audit Log
             </h3>
-            <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px">
-              Manage authorised accounts, select the scheduled report sender, and review recent actions.
+            <p
+              style="
+                font-size: 0.78rem;
+                color: var(--text-muted);
+                margin-top: 4px;
+              "
+            >
+              Manage authorised accounts, select the scheduled report sender,
+              and review recent actions.
             </p>
           </div>
           <button type="button" class="btn btn-secondary" id="btnRefreshAdmin">
@@ -1386,8 +1480,16 @@
             gap: 0.75rem;
           "
         >
-          <div style="flex: 1; min-width: 240px;">
-            <label for="senderSelect" style="display: block; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.4rem;">
+          <div style="flex: 1; min-width: 240px">
+            <label
+              for="senderSelect"
+              style="
+                display: block;
+                font-size: 0.8rem;
+                color: var(--text-secondary);
+                margin-bottom: 0.4rem;
+              "
+            >
               Scheduled Report Sender (users with working Gmail permission only)
             </label>
             <select
@@ -1424,30 +1526,78 @@
             gap: 0.75rem;
           "
         >
-          <div style="flex: 1.4; min-width: 200px;">
-            <label for="newUserEmail" style="display: block; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.4rem;">Email</label>
+          <div style="flex: 1.4; min-width: 200px">
+            <label
+              for="newUserEmail"
+              style="
+                display: block;
+                font-size: 0.8rem;
+                color: var(--text-secondary);
+                margin-bottom: 0.4rem;
+              "
+              >Email</label
+            >
             <input
               type="email"
               id="newUserEmail"
               required
               placeholder="teammate@example.com"
-              style="width: 100%; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border-glass); border-radius: 8px; padding: 0.55rem 0.75rem; color: var(--text-primary);"
+              style="
+                width: 100%;
+                background: rgba(0, 0, 0, 0.4);
+                border: 1px solid var(--border-glass);
+                border-radius: 8px;
+                padding: 0.55rem 0.75rem;
+                color: var(--text-primary);
+              "
             />
           </div>
-          <div style="flex: 1; min-width: 160px;">
-            <label for="newUserName" style="display: block; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.4rem;">Name (optional)</label>
+          <div style="flex: 1; min-width: 160px">
+            <label
+              for="newUserName"
+              style="
+                display: block;
+                font-size: 0.8rem;
+                color: var(--text-secondary);
+                margin-bottom: 0.4rem;
+              "
+              >Name (optional)</label
+            >
             <input
               type="text"
               id="newUserName"
               placeholder="Full name"
-              style="width: 100%; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border-glass); border-radius: 8px; padding: 0.55rem 0.75rem; color: var(--text-primary);"
+              style="
+                width: 100%;
+                background: rgba(0, 0, 0, 0.4);
+                border: 1px solid var(--border-glass);
+                border-radius: 8px;
+                padding: 0.55rem 0.75rem;
+                color: var(--text-primary);
+              "
             />
           </div>
-          <div style="min-width: 130px;">
-            <label for="newUserRole" style="display: block; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.4rem;">Role</label>
+          <div style="min-width: 130px">
+            <label
+              for="newUserRole"
+              style="
+                display: block;
+                font-size: 0.8rem;
+                color: var(--text-secondary);
+                margin-bottom: 0.4rem;
+              "
+              >Role</label
+            >
             <select
               id="newUserRole"
-              style="width: 100%; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border-glass); border-radius: 8px; padding: 0.55rem 0.75rem; color: var(--text-primary);"
+              style="
+                width: 100%;
+                background: rgba(0, 0, 0, 0.4);
+                border: 1px solid var(--border-glass);
+                border-radius: 8px;
+                padding: 0.55rem 0.75rem;
+                color: var(--text-primary);
+              "
             >
               <option value="member">Member</option>
               <option value="admin">Admin</option>
@@ -1459,7 +1609,7 @@
         </form>
 
         <!-- Users Table -->
-        <div style="overflow-x: auto; margin-bottom: 1.5rem;">
+        <div style="overflow-x: auto; margin-bottom: 1.5rem">
           <table>
             <thead>
               <tr>
@@ -1472,7 +1622,14 @@
             </thead>
             <tbody id="adminUsersTableBody">
               <tr>
-                <td colspan="5" style="text-align: center; padding: 1.25rem; color: var(--text-muted);">
+                <td
+                  colspan="5"
+                  style="
+                    text-align: center;
+                    padding: 1.25rem;
+                    color: var(--text-muted);
+                  "
+                >
                   Loading users...
                 </td>
               </tr>
@@ -1481,11 +1638,20 @@
         </div>
 
         <!-- Audit Log Table -->
-        <h4 style="font-family: 'Outfit', sans-serif; font-size: 1rem; margin-bottom: 0.65rem;">
-          <i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-blue); margin-right: 6px"></i>
+        <h4
+          style="
+            font-family: &quot;Outfit&quot;, sans-serif;
+            font-size: 1rem;
+            margin-bottom: 0.65rem;
+          "
+        >
+          <i
+            class="fa-solid fa-clock-rotate-left"
+            style="color: var(--accent-blue); margin-right: 6px"
+          ></i>
           Recent Activity
         </h4>
-        <div style="overflow-x: auto;">
+        <div style="overflow-x: auto">
           <table>
             <thead>
               <tr>
@@ -1498,7 +1664,14 @@
             </thead>
             <tbody id="adminAuditTableBody">
               <tr>
-                <td colspan="5" style="text-align: center; padding: 1.25rem; color: var(--text-muted);">
+                <td
+                  colspan="5"
+                  style="
+                    text-align: center;
+                    padding: 1.25rem;
+                    color: var(--text-muted);
+                  "
+                >
                   Loading activity...
                 </td>
               </tr>
@@ -1656,17 +1829,27 @@
 
     <!-- Site Details Modal ("See more") -->
     <div class="modal-overlay" id="siteDetailsModal">
-      <div class="modal" style="max-width: 820px;">
+      <div class="modal" style="max-width: 820px">
         <div class="modal-header">
           <div>
             <h3 id="detailsSiteTitle">Site Details</h3>
-            <p id="detailsSiteSubtitle" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;"></p>
+            <p
+              id="detailsSiteSubtitle"
+              style="
+                font-size: 0.8rem;
+                color: var(--text-muted);
+                margin-top: 2px;
+              "
+            ></p>
           </div>
           <button type="button" class="close-btn" id="btnCloseDetailsModal">
             &times;
           </button>
         </div>
-        <div id="siteDetailsBody" style="font-size: 0.85rem; color: var(--text-secondary);">
+        <div
+          id="siteDetailsBody"
+          style="font-size: 0.85rem; color: var(--text-secondary)"
+        >
           Loading details...
         </div>
       </div>
@@ -1935,8 +2118,8 @@
                         </td>
                         <td>${statusBadge}</td>
                         <td>${responseBadge}</td>
-                        <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(site.ssl_expiry || "Valid")}</span></td>
-                        <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(site.domain_expiry || "Registered")}</span></td>
+                        <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(site.ssl_expiry || "Unknown")}</span></td>
+                        <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(site.domain_expiry || "Unknown")}</span></td>
                         <td style="max-width: 250px; font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(threatText)}</td>
                         <td style="white-space: nowrap;">
                             <button type="button" class="btn btn-secondary js-see-more" data-index="${idx}" style="padding: 0.3rem 0.55rem; font-size: 0.74rem; margin-right: 4px;">
@@ -1987,11 +2170,11 @@
                       </div>
                       <div>
                         <span class="site-card-field-label">SSL Expiry</span>
-                        <span style="color: var(--text-secondary);">${escapeHtml(site.ssl_expiry || "Valid")}</span>
+                        <span style="color: var(--text-secondary);">${escapeHtml(site.ssl_expiry || "Unknown")}</span>
                       </div>
                       <div>
                         <span class="site-card-field-label">Domain Expiry</span>
-                        <span style="color: var(--text-secondary);">${escapeHtml(site.domain_expiry || "Registered")}</span>
+                        <span style="color: var(--text-secondary);">${escapeHtml(site.domain_expiry || "Unknown")}</span>
                       </div>
                     </div>
                     <div class="site-card-threat">

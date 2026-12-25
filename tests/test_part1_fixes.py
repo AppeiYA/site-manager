@@ -113,6 +113,9 @@ def pg_server_url():
     Uses TEST_POSTGRES_URL if set; otherwise starts an ephemeral local Postgres
     cluster in a temp directory (and tears it down afterwards).
     """
+    if getattr(os, "geteuid", lambda: None)() == 0:
+        pytest.skip("PostgreSQL migration tests are skipped when running as root.")
+
     env_url = os.getenv("TEST_POSTGRES_URL")
     if env_url:
         yield env_url

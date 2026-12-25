@@ -47,8 +47,8 @@ def _fmt_date(dt):
         try:
             dt = datetime.fromisoformat(dt)
         except ValueError:
-            return dt
-    return dt.strftime("%A, %d %B %Y")
+            return escape(dt)
+    return escape(dt.strftime("%A, %d %B %Y"))
 
 
 def _days_until(dt):
@@ -158,10 +158,11 @@ def _build_assessment_table_html() -> str:
             assessment_details = _assessment_details_html(a)
 
             rows.append(
-                f"<tr><td><b>{a['site_name']}</b></td>"
-                f"<td style='color:{status_color};font-weight:bold;'>{status} ({score_str})</td>"
-                f"<td>{perf_str}</td><td>{sec_str}</td><td>{dns_str}</td><td>{ssl_str}</td><td>{mal}</td>"
-                f"<td>{a.get('total_findings', 0)}</td><td>{assessment_details}</td></tr>"
+                f"<tr><td><b>{escape(str(a['site_name']))}</b></td>"
+                f"<td style='color:{status_color};font-weight:bold;'>{escape(status)} ({escape(score_str)})</td>"
+                f"<td>{escape(perf_str)}</td><td>{escape(sec_str)}</td><td>{escape(dns_str)}</td>"
+                f"<td>{escape(ssl_str)}</td><td>{escape(mal)}</td>"
+                f"<td>{escape(str(a.get('total_findings', 0)))}</td><td>{assessment_details}</td></tr>"
             )
 
         return (
@@ -200,12 +201,12 @@ def build_daily_report_html(results) -> str:
         is_bot_defender = _get(r, "is_bot_defender", False)
 
         if override_threat:
-            status_html = f"<span class='ok'>Operational (Overridden: {override_threat})</span>"
+            status_html = f"<span class='ok'>Operational (Overridden: {escape(str(override_threat))})</span>"
         elif not is_up:
             if is_bot_defender or "403" in (error_msg or ""):
-                status_html = f"<span class='bot'>Bot Defender Blocked ({error_msg or 'HTTP 403'})</span>"
+                status_html = f"<span class='bot'>Bot Defender Blocked ({escape(str(error_msg or 'HTTP 403'))})</span>"
             else:
-                status_html = f"<span class='bad'>DOWN — {error_msg or 'No response'}</span>"
+                status_html = f"<span class='bad'>DOWN — {escape(str(error_msg or 'No response'))}</span>"
         elif is_slow:
             status_html = f"<span style='{ORANGE}'>Slow response ({response_time_ms:.0f} ms)</span>"
         else:
@@ -214,8 +215,8 @@ def build_daily_report_html(results) -> str:
         resp_ms_str = f"{response_time_ms:.1f} ms" if response_time_ms is not None else "—"
 
         all_rows.append(
-            f"<tr><td><b>{site_name}</b></td><td>{status_html}</td>"
-            f"<td>{resp_ms_str}</td>"
+            f"<tr><td><b>{escape(str(site_name))}</b></td><td>{status_html}</td>"
+            f"<td>{escape(resp_ms_str)}</td>"
             f"<td>{_expiry_cell(ssl_expiry)}</td>"
             f"<td>{_expiry_cell(domain_expiry)}</td></tr>"
         )
@@ -225,22 +226,22 @@ def build_daily_report_html(results) -> str:
                 problems = []
                 if not is_up:
                     if is_bot_defender or "403" in (error_msg or ""):
-                        problems.append(f"Protected by Cloudflare / Bot Defender ({error_msg or 'HTTP 403'})")
+                        problems.append(f"Protected by Cloudflare / Bot Defender ({escape(str(error_msg or 'HTTP 403'))})")
                     else:
-                        problems.append(f"Site unreachable: {error_msg}")
+                        problems.append(f"Site unreachable: {escape(str(error_msg))}")
                 if is_slow:
-                    problems.append(f"Slow response time: {response_time_ms:.0f} ms")
+                    problems.append(f"Slow response time: {escape(f'{response_time_ms:.0f} ms')}")
                 if ssl_error:
-                    problems.append(f"SSL check failed: {ssl_error}")
+                    problems.append(f"SSL check failed: {escape(str(ssl_error))}")
                 if domain_error:
-                    problems.append(f"Domain (WHOIS) check failed: {domain_error}")
-                issues_rows.append(f"<tr><td><b>{site_name}</b></td><td>{'<br>'.join(problems)}</td></tr>")
+                    problems.append(f"Domain (WHOIS) check failed: {escape(str(domain_error))}")
+                issues_rows.append(f"<tr><td><b>{escape(str(site_name))}</b></td><td>{'<br>'.join(problems)}</td></tr>")
 
         for label, dt in (("SSL certificate", ssl_expiry), ("Domain registration", domain_expiry)):
             days = _days_until(dt)
             if days is not None and days <= config.EXPIRY_WARNING_DAYS:
                 expiring_rows.append(
-                    f"<tr><td><b>{site_name}</b></td><td>{label}</td>"
+                    f"<tr><td><b>{escape(str(site_name))}</b></td><td>{escape(label)}</td>"
                     f"<td style='{RED}'>{_fmt_date(dt)} ({days} day{'s' if days != 1 else ''} left)</td></tr>"
                 )
 
@@ -311,8 +312,8 @@ def build_weekly_report_html(results) -> str:
         dom_exp = _get(latest, "domain_expiry")
 
         rows.append(
-            f"<tr><td><b>{site_name}</b></td><td>{overall}</td>"
-            f"<td>{uptime_pct:.1f}%</td>"
+            f"<tr><td><b>{escape(str(site_name))}</b></td><td>{overall}</td>"
+            f"<td>{escape(f'{uptime_pct:.1f}%')}</td>"
             f"<td>{_expiry_cell(ssl_exp)}</td>"
             f"<td>{_expiry_cell(dom_exp)}</td></tr>"
         )

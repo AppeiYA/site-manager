@@ -321,6 +321,45 @@ def test_oauth_callback_admits_known_active_user(client, admin_user):
     assert config.SESSION_COOKIE_NAME in res.cookies
 
 
+def test_oauth_callback_provisions_allowlisted_email_as_member(client):
+    email = "akintoyepeterpemmanuel@gmail.com"
+    state = "allowlisted_state"
+    cookie_val = build_oauth_cookie_value(state, "allowlisted_verifier")
+    created_user = {
+        "id": 456,
+        "email": email,
+        "name": "Peter Emmanuel",
+        "role": "member",
+        "is_active": True,
+    }
+
+    with patch("app.exchange_code", return_value={
+        "access_token": "allowlisted_token",
+        "refresh_token": "allowlisted_refresh",
+        "id_token": "signed",
+        "expires_in": 3600,
+        "scope": "email openid",
+    }), patch("app.verify_id_token", return_value={
+        "email": email,
+        "email_verified": True,
+        "name": "Peter Emmanuel",
+    }), patch("app.db.get_user_by_email", return_value=None), \
+         patch("app.db.admin_exists", return_value=True), \
+         patch("app.db.create_or_update_user", return_value=created_user) as create_user, \
+         patch("app.db.save_oauth_tokens"):
+        with patch.object(config, "ALLOWED_EMAILS", {email}):
+            res = client.get(
+                f"/oauth2callback?code=abc&state={state}",
+                cookies={STATE_COOKIE_NAME: cookie_val},
+                follow_redirects=False,
+            )
+
+    assert res.status_code == 303
+    assert res.headers["location"] == "/"
+    assert config.SESSION_COOKIE_NAME in res.cookies
+    create_user.assert_any_call(email=email, name="Peter Emmanuel", role="member")
+
+
 # ============================================================================
 # Role enforcement
 # ============================================================================
@@ -514,6 +553,43 @@ def test_html_report_builders():
     weekly_html = report_mod.build_weekly_report_html(sample)
     assert "Weekly Website Monitoring Summary" in weekly_html
     assert "Adeajala Ministries" in weekly_html
+
+
+def test_email_reports_escape_site_and_user_values():
+    import report as report_mod
+
+    sample = [
+        {
+            "site_name": "<img src=x onerror=alert(1)>",
+            "is_up": True,
+            "override_threat": "<script>alert(1)</script>",
+            "ssl_expiry": "<script>expiry</script>",
+        },
+        {
+            "site_name": "Broken Site",
+            "is_up": False,
+            "error_message": "<svg onload=alert(1)>",
+        },
+    ]
+    assessment = {
+        "site_name": "<script>assessment</script>",
+        "overall_status": "<img src=x>",
+        "overall_score": 88,
+        "categories": {},
+        "findings": [],
+    }
+
+    with patch("db.get_latest_assessments", return_value=[assessment]):
+        daily_html = report_mod.build_daily_report_html(sample)
+        weekly_html = report_mod.build_weekly_report_html(sample)
+
+    for html in (daily_html, weekly_html):
+        assert "<img src=x onerror=alert(1)>" not in html
+        assert "<script>alert(1)</script>" not in html
+        assert "<script>expiry</script>" not in html
+        assert "<script>assessment</script>" not in html
+        assert "&lt;script&gt;assessment&lt;/script&gt;" in html
+    assert "<svg onload=alert(1)>" not in daily_html
 
 
 def test_email_report_includes_assessment_details():

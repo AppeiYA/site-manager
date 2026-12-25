@@ -83,6 +83,11 @@ SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "7"))
 
 # First admin — seeded from this address on first login.
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+ALLOWED_EMAILS = {
+    email.strip().lower()
+    for email in os.getenv("ALLOWED_EMAILS", "").split(",")
+    if email.strip()
+}
 
 # ---------------------------------------------------------------------------
 # Assessment providers

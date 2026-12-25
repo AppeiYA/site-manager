@@ -49,8 +49,18 @@ def _site_key(site: dict) -> str:
 
 
 def is_run_active() -> bool:
-    """Return True if a combined check/assessment run currently holds the lock."""
+    """Return True if a monitoring run currently holds the shared lock."""
     return _run_lock.locked()
+
+
+def try_acquire_run_lock() -> bool:
+    """Atomically acquire the shared run lock if no monitoring run is active."""
+    return _run_lock.acquire(blocking=False)
+
+
+def release_run_lock() -> None:
+    """Release the shared run lock after a separately scheduled run completes."""
+    _run_lock.release()
 
 
 def get_run_status() -> dict:

@@ -6,6 +6,7 @@ scoring engine, and orchestrator with mocked responses.
 """
 
 import ssl
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 from assessments.base import AssessmentStatus, Severity, Finding, CategoryResult
 from assessments.scoring import calculate_overall_assessment
@@ -391,7 +392,7 @@ def test_directory_listing_exposure_detected():
 def test_native_ssl_adapter_mocked():
     adapter = NativeSSLAdapter()
     mock_cert = {
-        "notAfter": "Dec 31 23:59:59 2026 GMT",
+        "notAfter": (datetime.now(timezone.utc) + timedelta(days=365)).strftime("%b %d %H:%M:%S %Y GMT"),
         "issuer": ((("organizationName", "Let's Encrypt"),),),
         "subject": ((("commonName", "example.com"),),),
         "subjectAltName": (("DNS", "example.com"),),

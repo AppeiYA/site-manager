@@ -48,6 +48,7 @@ PostgreSQL, shown on a live dashboard, and emailed as daily/weekly PDF reports.
 | `SECRET_KEY`           | Random string ≥ 32 chars. Signs session cookies. Generate: `python -c "import secrets; print(secrets.token_hex(32))"`                                 |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key for encrypting OAuth refresh tokens. Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `ADMIN_EMAIL`          | Google account email of the first admin. Created automatically on first sign-in.                                                                      |
+| `ALLOWED_EMAILS`       | Comma-separated additional Google accounts; each is added as a member on first sign-in.                                                               |
 | `GMAIL_CLIENT_ID`      | From Google Cloud Console OAuth 2.0 credentials.                                                                                                      |
 | `GMAIL_CLIENT_SECRET`  | From Google Cloud Console OAuth 2.0 credentials.                                                                                                      |
 
