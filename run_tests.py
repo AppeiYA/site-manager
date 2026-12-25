@@ -14,7 +14,6 @@ import sys
 import pytest
 
 def main():
-    os.environ.setdefault("DATABASE_URL", "sqlite:///data/monitor.db")
     print("🧪 Running Site Monitor Automated Test Suite...\n")
     retcode = pytest.main(["-v", "tests/"])
     if retcode == 0:

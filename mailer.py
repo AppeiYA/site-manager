@@ -52,24 +52,12 @@ def get_valid_access_token(user_id: Optional[int] = None) -> Optional[tuple[str,
         user = db.get_user_by_id(user_id)
         sender_email = user["email"] if user else config.EMAIL_FROM
     else:
-        token_data = db.get_sender_token()
-        # get_sender_token returns the first active admin's tokens; we need
-        # the sender's email separately.
-        import sqlalchemy
-        from db import Session, User
-        session = Session()
-        try:
-            admin = (
-                session.query(User)
-                .filter(User.role == "admin", User.is_active == True)
-                .order_by(User.id)
-                .first()
-            )
-            sender_email = admin.email if admin else config.EMAIL_FROM
-            if admin:
-                user_id = admin.id
-        finally:
-            session.close()
+        sender_user, token_data = db.get_sender_user_and_token()
+        if sender_user:
+            user_id = sender_user["id"]
+            sender_email = sender_user["email"]
+        else:
+            sender_email = config.EMAIL_FROM
 
     if not token_data:
         return None
@@ -110,10 +98,22 @@ def get_valid_access_token(user_id: Optional[int] = None) -> Optional[tuple[str,
                     logger.info("Token refreshed for user_id=%s.", user_id)
                     return new_token, sender_email
             else:
+                error_code = None
+                try:
+                    error_code = res.json().get("error")
+                except Exception:
+                    error_code = None
                 logger.error(
-                    "OAuth refresh failed (%s): %s", res.status_code, res.text[:200]
+                    "OAuth refresh failed (%s, error=%s): %s",
+                    res.status_code,
+                    error_code,
+                    res.text[:200],
                 )
-                if user_id is not None:
+                if error_code == "invalid_grant" and user_id is not None:
+                    logger.warning(
+                        "Revoking OAuth tokens for user_id=%s due to invalid_grant.",
+                        user_id,
+                    )
                     db.revoke_oauth_tokens(user_id)
         except Exception as exc:
             logger.error("Exception refreshing token: %s", exc)

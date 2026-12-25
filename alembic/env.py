@@ -21,6 +21,10 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+# Prevent db.py from running Base.metadata.create_all() at import time, which
+# would collide with Alembic migrations on SQLite.
+os.environ["SKIP_DB_CREATE_ALL"] = "1"
+
 import app_config  # noqa: E402  — load env vars before importing config
 from db import Base  # noqa: E402
 target_metadata = Base.metadata
@@ -31,8 +35,15 @@ target_metadata = Base.metadata
 import app_config as _ac  # already imported above; just alias for clarity
 
 def _get_url() -> str:
-    import config as app_cfg
-    return app_cfg.DATABASE_URL
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        import config as app_cfg
+        url = app_cfg.DATABASE_URL
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
 
 
 def run_migrations_offline() -> None:

@@ -345,17 +345,19 @@ def test_member_can_view_sites(member_client):
 
 
 def test_member_can_trigger_check(member_client):
-    res = member_client.post("/api/run-check")
+    with patch("app._run_combined_worker"):
+        res = member_client.post("/api/run-check")
     # Either "started" or "busy"; not 401 or 403
     assert res.status_code == 200
 
 
 def test_admin_can_add_and_delete_site(admin_client):
     unique_url = f"https://roletest-{uuid.uuid4().hex[:8]}.example.com"
-    add_res = admin_client.post(
-        "/api/sites",
-        json={"name": "Role Test Site", "url": unique_url},
-    )
+    with patch("app._run_combined_worker"):
+        add_res = admin_client.post(
+            "/api/sites",
+            json={"name": "Role Test Site", "url": unique_url},
+        )
     assert add_res.status_code == 200
     site_id = add_res.json()["site"]["id"]
 
@@ -575,7 +577,8 @@ def test_add_and_delete_website_api(admin_client):
     }
 
     # Add
-    add_res = admin_client.post("/api/sites", json=payload)
+    with patch("app._run_combined_worker"):
+        add_res = admin_client.post("/api/sites", json=payload)
     assert add_res.status_code == 200
     add_data = add_res.json()
     assert add_data["status"] == "success"

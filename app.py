@@ -30,7 +30,7 @@ from typing import Optional
 
 import requests
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -40,6 +40,7 @@ import config
 import db
 import mailer
 import report
+import runner
 from auth import (
     build_authorization_url,
     create_session_token,
@@ -172,14 +173,13 @@ async def auth_gatekeeper(request: Request, call_next):
 
 
 # ---------------------------------------------------------------------------
-# Runtime state (overrides live in memory; will move to DB in Phase 2)
+# Runtime state (overrides are persisted in the database)
 # ---------------------------------------------------------------------------
 
 runtime_state: dict = {
     "is_checking": False,
     "last_check_time": None,
     "current_results": [],
-    "overrides": {},   # url → override_dict
 }
 
 
@@ -187,29 +187,36 @@ runtime_state: dict = {
 # Scheduled job
 # ---------------------------------------------------------------------------
 
-def _scheduled_daily_run():
-    logger.info("Executing scheduled daily check run…")
-    try:
-        results = run_all_checks()
-        db.save_results(results)
+def _on_checks_complete(raw_results: list[dict]) -> list[dict]:
+    formatted = _format_results(raw_results)
+    runtime_state["current_results"] = formatted
+    runtime_state["last_check_time"] = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    pdf_path = os.path.join(REPORTS_DIR, f"daily_report_{now.strftime('%Y-%m-%d')}.pdf")
+    generate_pdf_report(formatted, output_filename=pdf_path, report_type="Daily", report_date=now)
+    return formatted
 
-        formatted = _format_results(results)
-        runtime_state["current_results"] = formatted
-        runtime_state["last_check_time"] = datetime.now(timezone.utc).isoformat()
+
+def _scheduled_daily_run():
+    logger.info("Executing scheduled daily combined run…")
+    try:
+        outcome = runner.run_combined_monitor_job(
+            triggered_by="scheduler",
+            on_checks_complete=_on_checks_complete,
+            run_assessments_async=False,
+        )
+        if outcome.get("status") == "busy":
+            logger.warning("Scheduled daily run skipped because another run is already active.")
+            return
 
         now = datetime.now(timezone.utc)
         pdf_path = os.path.join(REPORTS_DIR, f"daily_report_{now.strftime('%Y-%m-%d')}.pdf")
-        generate_pdf_report(formatted, output_filename=pdf_path, report_type="Daily", report_date=now)
+        formatted = runtime_state["current_results"]
 
         if os.getenv("AUTO_SEND_EMAIL", "1").lower() in ("1", "true", "yes"):
             html_body = report.build_daily_report_html(formatted)
             subject = f"Daily Website Monitoring Report — {now.strftime('%d %b %Y')}"
-            # Phase 1: send from first active admin's token
-            sender = db.get_sender_token()
-            if sender:
-                _send_scheduled_email(subject, html_body, config.EMAIL_TO, pdf_path)
-            else:
-                logger.warning("No sender token available; skipping scheduled email.")
+            _send_scheduled_email(subject, html_body, config.EMAIL_TO, pdf_path)
     except Exception as exc:
         logger.error("Error in scheduled daily run: %s", exc, exc_info=True)
 
@@ -220,10 +227,12 @@ def _send_scheduled_email(subject, html_body, to, attachment_path):
             subject=subject, html_body=html_body, to=to, attachment_path=attachment_path
         )
         db.save_report_history("Daily", to, attachment_path, "SENT")
+        db.log_audit_event("report_sent", user=None, target="Daily", details=f"to={to} (scheduled)")
         logger.info("Scheduled email sent to %s.", to)
     except Exception as exc:
         logger.error("Scheduled email failed: %s", exc)
         db.save_report_history("Daily", to, attachment_path, "FAILED")
+        db.log_audit_event("report_failed", user=None, target="Daily", details=f"to={to} (scheduled): {exc}")
 
 
 def _load_latest_results_from_db():
@@ -245,12 +254,30 @@ def _load_latest_results_from_db():
 
 
 def _format_results(raw_results):
+    try:
+        overrides_by_url = db.get_all_overrides()
+    except Exception:
+        overrides_by_url = {}
+
+    try:
+        sites_by_url = {s["url"]: s["id"] for s in db.get_all_sites()}
+    except Exception:
+        sites_by_url = {}
+
+    try:
+        snapshot_ts_by_id = db.get_snapshot_timestamps()
+    except Exception:
+        snapshot_ts_by_id = {}
+
     formatted = []
     for r in raw_results:
         if isinstance(r, dict):
             item = dict(r)
+            ts_val = r.get("timestamp")
         else:
+            ts_val = getattr(r, "timestamp", None)
             item = {
+                "site_id": getattr(r, "site_id", None),
                 "site_name": getattr(r, "site_name", "Unknown"),
                 "url": getattr(r, "url", ""),
                 "ssl_expiry": getattr(r, "ssl_expiry", None),
@@ -260,18 +287,30 @@ def _format_results(raw_results):
                 "response_time_ms": getattr(r, "response_time_ms", None),
             }
 
+        if isinstance(ts_val, datetime):
+            item["last_check_time"] = ts_val.isoformat()
+        elif isinstance(ts_val, str) and ts_val:
+            item["last_check_time"] = ts_val
+        else:
+            item.setdefault("last_check_time", runtime_state.get("last_check_time"))
+
         url = item.get("url")
         if "id" not in item or not item["id"]:
-            try:
-                for s in db.get_all_sites():
-                    if s["url"] == url:
-                        item["id"] = s["id"]
-                        break
-            except Exception:
-                pass
+            if item.get("site_id") is not None:
+                item["id"] = item["site_id"]
+            elif url in sites_by_url:
+                item["id"] = sites_by_url[url]
 
-        if url in runtime_state["overrides"]:
-            ov = runtime_state["overrides"][url]
+        sid = item.get("id")
+        if sid is not None and sid in snapshot_ts_by_id:
+            item["has_snapshot"] = True
+            item["snapshot_url"] = f"/api/sites/{sid}/snapshot?v={urllib.parse.quote(snapshot_ts_by_id[sid])}"
+        else:
+            item["has_snapshot"] = False
+            item["snapshot_url"] = None
+
+        if url in overrides_by_url:
+            ov = overrides_by_url[url]
             item["override_threat"] = ov.get("override_threat")
             if ov.get("is_up") is not None:
                 item["is_up"] = ov["is_up"]
@@ -314,6 +353,22 @@ class SendEmailRequest(BaseModel):
     recipient: Optional[str] = None
 
 
+class AddUserRequest(BaseModel):
+    email: str
+    name: Optional[str] = None
+    role: str = "member"
+
+
+class UpdateUserRequest(BaseModel):
+    name: Optional[str] = None
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class SetSenderRequest(BaseModel):
+    user_id: Optional[int] = None
+
+
 # ---------------------------------------------------------------------------
 # Auth routes
 # ---------------------------------------------------------------------------
@@ -326,6 +381,25 @@ def get_login_page(request: Request):
     return templates.TemplateResponse(
         request, "login.html", {"oauth_error": oauth_error}
     )
+
+
+def _is_https_request(request: Request) -> bool:
+    """Return True when the request arrived over HTTPS (directly or via proxy)."""
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    if forwarded_proto:
+        return forwarded_proto.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https"
+
+
+def _normalize_report_type(report_type: str) -> str:
+    """Restrict report_type to 'Daily' or 'Weekly'."""
+    normalized = (report_type or "").strip().capitalize()
+    if normalized not in ("Daily", "Weekly"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid report_type. Must be 'Daily' or 'Weekly'.",
+        )
+    return normalized
 
 
 @app.get("/auth/google")
@@ -344,7 +418,7 @@ def google_oauth_start(request: Request):
         max_age=600,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_is_https_request(request),
         path="/",
     )
     return response
@@ -465,7 +539,7 @@ def oauth2callback(
         max_age=max_age,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_is_https_request(request),
         path="/",
     )
     response.delete_cookie(STATE_COOKIE_NAME, path="/")
@@ -530,13 +604,26 @@ def get_status(user: dict = Depends(_require_auth)):
     down_count = sum(1 for r in results if not r.get("is_up") and not r.get("override_threat"))
     bot_count = sum(1 for r in results if r.get("is_bot_defender"))
 
+    sender_warning = None
+    if user.get("role") == "admin":
+        try:
+            sender_warning = db.get_sender_status().get("warning")
+        except Exception:
+            sender_warning = None
+
+    run_info = runner.get_run_status()
     return {
-        "is_checking": runtime_state["is_checking"],
-        "last_check_time": runtime_state["last_check_time"],
+        "is_checking": run_info["is_checking"],
+        "is_assessing": run_info["is_assessing"],
+        "is_running": run_info["is_running"],
+        "run_phase": run_info["phase"],
+        "per_site_status": run_info["per_site_status"],
+        "last_check_time": run_info["last_check_time"] or runtime_state["last_check_time"],
         "next_scheduled_run": next_run,
         "recipient_email": config.EMAIL_TO,
         "sender_email": config.SMTP_USERNAME,
-        "current_user": {"email": user["email"], "role": user["role"]},
+        "sender_warning": sender_warning,
+        "current_user": {"email": user["email"], "role": user["role"], "name": user.get("name")},
         "summary": {
             "total": total,
             "up": up_count,
@@ -548,29 +635,26 @@ def get_status(user: dict = Depends(_require_auth)):
     }
 
 
+@app.get("/api/run/status")
+def get_run_status_api(user: dict = Depends(_require_auth)):
+    return runner.get_run_status()
+
+
 # ---------------------------------------------------------------------------
 # API — sites  (add/delete require admin)
 # ---------------------------------------------------------------------------
 
-def _run_check_worker():
-    runtime_state["is_checking"] = True
+def _run_combined_worker(triggered_by: str = "manual"):
     try:
-        raw = run_all_checks()
-        db.save_results(raw)
-        runtime_state["current_results"] = _format_results(raw)
-        runtime_state["last_check_time"] = datetime.now(timezone.utc).isoformat()
-        now = datetime.now(timezone.utc)
-        pdf_path = os.path.join(REPORTS_DIR, f"daily_report_{now.strftime('%Y-%m-%d')}.pdf")
-        generate_pdf_report(
-            runtime_state["current_results"],
-            output_filename=pdf_path,
-            report_type="Daily",
-            report_date=now,
+        outcome = runner.run_combined_monitor_job(
+            triggered_by=triggered_by,
+            on_checks_complete=_on_checks_complete,
+            run_assessments_async=True,
         )
+        if outcome.get("status") == "busy":
+            logger.info("Skipped overlapping run requested by %s.", triggered_by)
     except Exception as exc:
-        logger.error("Error during check run: %s", exc)
-    finally:
-        runtime_state["is_checking"] = False
+        logger.error("Error during combined check/assessment run: %s", exc)
 
 
 @app.post("/api/sites")
@@ -581,8 +665,14 @@ def add_new_site(
 ):
     try:
         new_site = db.add_site(name=req.name, url=req.url, domain=req.domain)
-        if not runtime_state["is_checking"]:
-            background_tasks.add_task(_run_check_worker)
+        db.log_audit_event(
+            "site_added",
+            user=user,
+            target=new_site["name"],
+            details=f"url={new_site['url']}",
+        )
+        if not runner.is_run_active():
+            background_tasks.add_task(_run_combined_worker, user["email"])
         return {
             "status": "success",
             "message": f"Successfully registered '{new_site['name']}'!",
@@ -600,10 +690,48 @@ def list_sites(user: dict = Depends(_require_auth)):
     return {"sites": db.get_all_sites()}
 
 
+@app.get("/api/sites/{site_id}/snapshot")
+def get_site_snapshot_api(site_id: int, user: dict = Depends(_require_auth)):
+    snap = db.get_site_snapshot(site_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="No snapshot available for this site.")
+    image_bytes, content_type, _captured_at = snap
+    return Response(
+        content=image_bytes,
+        media_type=content_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@app.get("/api/sites/{site_id}/details")
+def get_site_details_api(site_id: int, user: dict = Depends(_require_auth)):
+    site = next((s for s in db.get_all_sites() if s["id"] == site_id), None)
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found.")
+    latest = db.get_latest_assessment_for_site_id(site_id)
+    if latest is None:
+        latest = db.get_latest_assessment_for_site(site["name"])
+    history = db.get_assessment_history_by_site_id(site_id, limit=30)
+    if not history:
+        history = db.get_assessment_history(site["name"], limit=30)
+    return {
+        "site": site,
+        "latest_assessment": latest,
+        "history": history,
+    }
+
+
 @app.delete("/api/sites/{site_id}")
 def remove_site(site_id: int, user: dict = Depends(_require_admin)):
-    if not db.delete_site(site_id):
+    site = next((s for s in db.get_all_sites() if s["id"] == site_id), None)
+    if not site or not db.delete_site(site_id):
         raise HTTPException(status_code=404, detail="Site not found.")
+    db.log_audit_event(
+        "site_deleted",
+        user=user,
+        target=site["name"],
+        details=f"id={site_id}, url={site['url']}",
+    )
     return {"status": "success", "message": "Site removed from monitoring list."}
 
 
@@ -612,27 +740,49 @@ def trigger_manual_check(
     background_tasks: BackgroundTasks,
     user: dict = Depends(_require_auth),
 ):
-    if runtime_state["is_checking"]:
-        return {"status": "busy", "message": "A check run is already in progress."}
-    background_tasks.add_task(_run_check_worker)
-    return {"status": "started", "message": "Website check triggered successfully."}
+    if runner.is_run_active():
+        return {"status": "busy", "message": "A check or assessment run is already in progress."}
+    db.log_audit_event("check_started", user=user, target="all_sites")
+    background_tasks.add_task(_run_combined_worker, user["email"])
+    return {"status": "started", "message": "Website check and assessment run started."}
 
 
 @app.post("/api/override")
 def apply_override(req: OverrideRequest, user: dict = Depends(_require_auth)):
-    runtime_state["overrides"][req.url] = {
-        "override_threat": req.override_threat,
-        "is_up": req.is_up,
-        "is_bot_defender": req.is_bot_defender,
-    }
+    is_reset = (
+        req.override_threat is None
+        and req.is_up is None
+        and req.is_bot_defender is None
+    )
+    if is_reset:
+        db.delete_site_override(req.url)
+        db.log_audit_event("override_cleared", user=user, target=req.url)
+    else:
+        db.set_site_override(
+            url=req.url,
+            override_threat=req.override_threat,
+            is_up=req.is_up,
+            is_bot_defender=req.is_bot_defender,
+            updated_by_user_id=user["id"],
+        )
+        db.log_audit_event(
+            "override_applied",
+            user=user,
+            target=req.url,
+            details=f"threat={req.override_threat!r}, is_up={req.is_up}, bot={req.is_bot_defender}",
+        )
+
     for r in runtime_state["current_results"]:
         if r.get("url") == req.url:
-            if req.override_threat is not None:
-                r["override_threat"] = req.override_threat
-            if req.is_up is not None:
-                r["is_up"] = req.is_up
-            if req.is_bot_defender is not None:
-                r["is_bot_defender"] = req.is_bot_defender
+            if is_reset:
+                r["override_threat"] = None
+            else:
+                if req.override_threat is not None:
+                    r["override_threat"] = req.override_threat
+                if req.is_up is not None:
+                    r["is_up"] = req.is_up
+                if req.is_bot_defender is not None:
+                    r["is_bot_defender"] = req.is_bot_defender
 
     now = datetime.now(timezone.utc)
     pdf_path = os.path.join(REPORTS_DIR, f"daily_report_{now.strftime('%Y-%m-%d')}.pdf")
@@ -651,6 +801,7 @@ def apply_override(req: OverrideRequest, user: dict = Depends(_require_auth)):
 
 @app.get("/api/pdf/latest")
 def get_latest_pdf(report_type: str = "Daily", user: dict = Depends(_require_auth)):
+    report_type = _normalize_report_type(report_type)
     now = datetime.now(timezone.utc)
     pdf_path = os.path.join(
         REPORTS_DIR, f"{report_type.lower()}_report_{now.strftime('%Y-%m-%d')}.pdf"
@@ -670,7 +821,7 @@ def get_latest_pdf(report_type: str = "Daily", user: dict = Depends(_require_aut
 @app.post("/api/send-email")
 def send_email_report(req: SendEmailRequest, user: dict = Depends(_require_auth)):
     now = datetime.now(timezone.utc)
-    report_type = req.report_type.capitalize()
+    report_type = _normalize_report_type(req.report_type)
     recipient = req.recipient or config.EMAIL_TO
     pdf_path = os.path.join(
         REPORTS_DIR, f"{report_type.lower()}_report_{now.strftime('%Y-%m-%d')}.pdf"
@@ -698,6 +849,7 @@ def send_email_report(req: SendEmailRequest, user: dict = Depends(_require_auth)
             sender_user_id=user["id"],
         )
         db.save_report_history(report_type, recipient, pdf_path, "SENT")
+        db.log_audit_event("report_sent", user=user, target=report_type, details=f"to={recipient}")
         return {
             "status": "success",
             "message": f"{report_type} report emailed to {recipient}!",
@@ -705,6 +857,7 @@ def send_email_report(req: SendEmailRequest, user: dict = Depends(_require_auth)
     except Exception as exc:
         logger.error("Failed to send email: %s", exc, exc_info=True)
         db.save_report_history(report_type, recipient, pdf_path, "FAILED")
+        db.log_audit_event("report_failed", user=user, target=report_type, details=f"to={recipient}: {exc}")
         return JSONResponse(
             status_code=500,
             content={"status": "error", "message": f"Failed to send email: {exc}"},
@@ -771,9 +924,12 @@ def trigger_assessments(
     site_name: Optional[str] = None,
     user: dict = Depends(_require_auth),
 ):
-    from checks import run_all_assessments, assess_single_site
+    if runner.is_run_active():
+        return {"status": "busy", "message": "A monitoring run is already in progress."}
 
     if site_name:
+        from checks import assess_single_site
+
         target = next(
             (s for s in db.get_all_sites() if s["name"].lower() == site_name.lower()),
             None,
@@ -790,14 +946,8 @@ def trigger_assessments(
         background_tasks.add_task(_run_single)
         return {"status": "started", "message": f"Assessment started for {target['name']}."}
 
-    def _run_all():
-        try:
-            run_all_assessments()
-        except Exception as exc:
-            logger.error("Assessment run error: %s", exc)
-
-    background_tasks.add_task(_run_all)
-    return {"status": "started", "message": "Assessment started for all sites."}
+    background_tasks.add_task(_run_combined_worker, user["email"])
+    return {"status": "started", "message": "Combined check and assessment run started for all sites."}
 
 
 # ---------------------------------------------------------------------------
@@ -818,6 +968,77 @@ def get_oauth_status(user: dict = Depends(_require_auth)):
         "updated_at": updated_at.strftime("%Y-%m-%d %H:%M:%S UTC") if updated_at else None,
         "has_client_id": bool(config.GMAIL_CLIENT_ID),
     }
+
+
+# ---------------------------------------------------------------------------
+# API — Admin (users, scheduled sender, audit logs)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/admin/users")
+def admin_list_users(user: dict = Depends(_require_admin)):
+    return {"users": db.list_users_with_gmail_status()}
+
+
+@app.post("/api/admin/users")
+def admin_add_user(req: AddUserRequest, user: dict = Depends(_require_admin)):
+    try:
+        created = db.add_user(email=req.email, name=req.name, role=req.role)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit_event(
+        "user_added",
+        user=user,
+        target=created["email"],
+        details=f"role={created['role']}",
+    )
+    return {"status": "success", "user": created}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_update_user(
+    user_id: int, req: UpdateUserRequest, user: dict = Depends(_require_admin)
+):
+    try:
+        updated = db.update_user_account(
+            user_id=user_id,
+            role=req.role,
+            is_active=req.is_active,
+            name=req.name,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.log_audit_event(
+        "user_updated",
+        user=user,
+        target=updated["email"],
+        details=f"role={updated['role']}, is_active={updated['is_active']}",
+    )
+    return {"status": "success", "user": updated}
+
+
+@app.get("/api/admin/sender")
+def admin_get_sender(user: dict = Depends(_require_admin)):
+    return db.get_sender_status()
+
+
+@app.put("/api/admin/sender")
+def admin_set_sender(req: SetSenderRequest, user: dict = Depends(_require_admin)):
+    try:
+        selected = db.set_configured_sender_user_id(
+            req.user_id, updated_by_user_id=user["id"]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    target = selected["email"] if selected else "none"
+    db.log_audit_event("sender_changed", user=user, target=target)
+    return {"status": "success", **db.get_sender_status()}
+
+
+@app.get("/api/admin/audit")
+def admin_get_audit_logs(limit: int = 50, user: dict = Depends(_require_admin)):
+    return {"logs": db.get_audit_logs(limit=limit)}
 
 
 # ---------------------------------------------------------------------------

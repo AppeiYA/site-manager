@@ -127,15 +127,16 @@ _STATE_MAX_AGE = 600  # 10 minutes
 
 
 def build_oauth_cookie_value(state: str, verifier: str) -> str:
-    """Encode state + verifier into a signed cookie value."""
+    """Encode issued_at + state + verifier into a signed cookie value."""
+    issued_at = str(int(time.time()))
     payload = base64.urlsafe_b64encode(
         json.dumps({"state": state, "verifier": verifier}).encode()
     ).decode()
+    signed_data = f"{issued_at}.{payload}"
     sig = hmac.new(
-        config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256
+        config.SECRET_KEY.encode(), signed_data.encode(), hashlib.sha256
     ).hexdigest()
-    issued_at = str(int(time.time()))
-    return f"{issued_at}.{payload}.{sig}"
+    return f"{signed_data}.{sig}"
 
 
 def parse_oauth_cookie_value(value: str) -> Optional[tuple[str, str]]:
@@ -145,8 +146,9 @@ def parse_oauth_cookie_value(value: str) -> Optional[tuple[str, str]]:
     """
     try:
         issued_at_str, payload, sig = value.split(".", 2)
+        signed_data = f"{issued_at_str}.{payload}"
         expected = hmac.new(
-            config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256
+            config.SECRET_KEY.encode(), signed_data.encode(), hashlib.sha256
         ).hexdigest()
         if not hmac.compare_digest(sig, expected):
             return None

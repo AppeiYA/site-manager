@@ -241,6 +241,8 @@ def assess_single_site(site: dict) -> dict:
     """Run comprehensive health, availability, performance, and security assessments."""
     report = _orchestrator.assess_site(site)
     report_dict = report.model_dump()
+    if site.get("id") is not None:
+        report_dict["site_id"] = site["id"]
     try:
         import db
         db.save_assessment_report(report_dict)
@@ -270,7 +272,7 @@ def run_all_assessments(sites: list[dict] | None = None) -> list[dict]:
 
 
 def _check_single_site(site: dict) -> dict:
-    result = {"site_name": site["name"], "url": site["url"]}
+    result = {"site_id": site.get("id"), "site_name": site["name"], "url": site["url"]}
     result.update(check_http(site["url"]))
     result.update(check_ssl(site["url"]))
     result.update(check_domain(site["domain"]))

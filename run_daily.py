@@ -2,12 +2,10 @@
 run_daily.py
 ------------
 Entry point for a daily run:
-  1. Check every site (HTTP, SSL, WHOIS domain expiry)
-  2. Store the results
-  3. Run comprehensive health, performance, DNS, TLS, threat, and
-     security assessments
-  4. Email the daily report
-  5. If today is the configured weekly-report day, also email the
+  1. Run the shared combined monitoring job (checks first, then assessments
+     with overlap protection and rate-limit pacing)
+  2. Email the daily report
+  3. If today is the configured weekly-report day, also email the
      weekly summary (see config.WEEKLY_REPORT_DAY)
 
 This is the script Render's Cron Job (or the standalone scheduler)
@@ -22,31 +20,29 @@ from datetime import datetime, timezone
 
 import config
 import db
-from checks import run_all_checks
+import runner
 from reviewer import review_and_send
 
 
 def main():
-    print(f"[{datetime.now(timezone.utc).isoformat()}] Starting daily check run...")
+    print(f"[{datetime.now(timezone.utc).isoformat()}] Starting daily combined run...")
 
     try:
-        results = run_all_checks()
-        db.save_results(results)
-        print(f"Checked {len(results)} sites.")
+        outcome = runner.run_combined_monitor_job(
+            triggered_by="run_daily",
+            run_assessments_async=False,
+        )
+        if outcome.get("status") == "busy":
+            print("A monitoring run is already in progress; skipping.")
+            return
+        print(
+            f"Checked {len(outcome.get('results', []))} sites and "
+            f"assessed {len(outcome.get('assessments', []))} sites."
+        )
     except Exception:
-        print("FATAL: check run failed:", file=sys.stderr)
+        print("FATAL: combined run failed:", file=sys.stderr)
         traceback.print_exc()
         raise
-
-    # --- Comprehensive Security & Health Assessments ----------------------
-    try:
-        print(f"[{datetime.now(timezone.utc).isoformat()}] Starting comprehensive health and security assessments...")
-        from checks import run_all_assessments
-        assessments = run_all_assessments()
-        print(f"Completed comprehensive assessments for {len(assessments)} sites.")
-    except Exception as exc:
-        print(f"Non-fatal assessment run exception: {exc}", file=sys.stderr)
-        traceback.print_exc()
 
     # --- Daily report review & send ---------------------------------------
     today_rows = db.get_today_results()
@@ -60,4 +56,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

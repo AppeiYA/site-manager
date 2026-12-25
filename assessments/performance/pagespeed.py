@@ -94,6 +94,17 @@ class PageSpeedAdapter(BaseAssessmentAdapter):
             total_requests = len(network_requests)
             total_bytes = audits.get("total-byte-weight", {}).get("numericValue", 0)
 
+            # Extract Lighthouse screenshot (data:image/... base64 URL) if present
+            screenshot_data_url = (
+                audits.get("final-screenshot", {}).get("details", {}).get("data")
+            )
+            if not screenshot_data_url:
+                thumbs = audits.get("screenshot-thumbnails", {}).get("details", {}).get("items", [])
+                if thumbs and isinstance(thumbs[-1], dict):
+                    screenshot_data_url = thumbs[-1].get("data")
+            if screenshot_data_url and not str(screenshot_data_url).startswith("data:image/"):
+                screenshot_data_url = None
+
             result.raw_metadata = {
                 "performance_score": score,
                 "first_contentful_paint": fcp,
@@ -106,6 +117,8 @@ class PageSpeedAdapter(BaseAssessmentAdapter):
                 "total_bytes": total_bytes,
                 "total_kb": round(total_bytes / 1024, 1) if total_bytes else None,
             }
+            if screenshot_data_url:
+                result.raw_metadata["screenshot_data_url"] = screenshot_data_url
 
             # Evaluation & findings
             if score >= 90.0:
