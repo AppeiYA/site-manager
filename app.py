@@ -276,11 +276,6 @@ def _format_results(raw_results):
     except Exception:
         sites_by_url = {}
 
-    try:
-        snapshot_ts_by_id = db.get_snapshot_timestamps()
-    except Exception:
-        snapshot_ts_by_id = {}
-
     formatted = []
     for r in raw_results:
         if isinstance(r, dict):
@@ -314,9 +309,9 @@ def _format_results(raw_results):
                 item["id"] = sites_by_url[url]
 
         sid = item.get("id")
-        if sid is not None and sid in snapshot_ts_by_id:
+        if sid is not None:
             item["has_snapshot"] = True
-            item["snapshot_url"] = f"/api/sites/{sid}/snapshot?v={urllib.parse.quote(snapshot_ts_by_id[sid])}"
+            item["snapshot_url"] = f"/api/sites/{sid}/snapshot"
         else:
             item["has_snapshot"] = False
             item["snapshot_url"] = None
