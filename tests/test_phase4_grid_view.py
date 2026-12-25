@@ -167,3 +167,12 @@ def test_sqlite_migration_0005_creates_site_snapshots(tmp_path):
     engine = sa.create_engine(f"sqlite:///{sqlite_path}")
     assert "site_snapshots" in sa.inspect(engine).get_table_names()
     engine.dispose()
+
+def test_grid_template_contains_no_iframe():
+    """Grid cards must not embed iframes (memory/perf)."""
+    html = open(os.path.join(REPO_ROOT, "templates", "index.html")).read()
+    # Check the grid/table rendering block only (not the PDF preview modal).
+    start = html.index("function renderTable(")
+    end = html.index("async function openSiteDetailsModal(")
+    render_block = html[start:end]
+    assert "<iframe" not in render_block.lower()

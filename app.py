@@ -621,6 +621,11 @@ def get_status(user: dict = Depends(_require_auth)):
         except Exception:
             sender_warning = None
 
+    try:
+        snapshot_times = {str(k): v for k, v in db.get_snapshot_timestamps().items()}
+    except Exception:
+        snapshot_times = {}
+
     run_info = runner.get_run_status()
     return {
         "is_checking": run_info["is_checking"],
@@ -634,6 +639,7 @@ def get_status(user: dict = Depends(_require_auth)):
         "sender_email": config.SMTP_USERNAME,
         "sender_warning": sender_warning,
         "current_user": {"email": user["email"], "role": user["role"], "name": user.get("name")},
+        "snapshot_times": snapshot_times,
         "summary": {
             "total": total,
             "up": up_count,

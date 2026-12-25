@@ -1750,6 +1750,19 @@
             &times;
           </button>
         </div>
+        <div style="margin-bottom: 0.9rem; display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary" id="btnLoadLivePreview" style="padding: 0.45rem 0.8rem; font-size: 0.8rem;">
+            <i class="fa-regular fa-window-maximize"></i> Load live preview
+          </button>
+          <span style="font-size: 0.72rem; color: var(--text-muted);">Loads a sandboxed live view on demand.</span>
+        </div>
+        <div id="siteLivePreviewWrap" style="display:none; margin-bottom: 1rem; border: 1px solid var(--border-glass); border-radius: 10px; overflow: hidden; background: #111;">
+          <div style="padding: 0.45rem 0.7rem; font-size: 0.72rem; color: var(--text-muted); border-bottom: 1px solid var(--border-glass); display:flex; justify-content:space-between; gap:0.5rem;">
+            <span>Live preview (sandboxed)</span>
+            <button type="button" id="btnRemoveLivePreview" class="btn btn-secondary" style="padding: 0.15rem 0.45rem; font-size: 0.7rem;">Remove</button>
+          </div>
+          <div id="siteLivePreviewMount" style="height: 360px;"></div>
+        </div>
         <div
           id="siteDetailsBody"
           style="font-size: 0.85rem; color: var(--text-secondary)"
@@ -1811,6 +1824,8 @@
       }
       let currentData = [];
       let renderedSites = [];
+      let snapshotTimes = {};
+      let lastRenderSig = "";
       let activeFilter = "all";
 
       function escapeHtml(value) {
@@ -1834,11 +1849,16 @@
         return "#";
       }
 
+      let isRunActive = false;
+      let statusPollTimer = null;
+
       async function fetchStatus() {
         try {
           const res = await fetch("/api/status");
           const data = await res.json();
           currentData = data.results || [];
+          snapshotTimes = data.snapshot_times || {};
+          isRunActive = !!data.is_running;
 
           // Update metrics
           document.getElementById("metricTotal").innerText = data.summary.total;
@@ -1872,12 +1892,30 @@
           }
 
           renderRunProgress(data);
-
           renderTable();
         } catch (err) {
           console.error("Error fetching status:", err);
         }
       }
+
+      function scheduleStatusPoll() {
+        if (statusPollTimer) clearTimeout(statusPollTimer);
+        if (document.hidden) return;
+        const delay = isRunActive ? 3000 : 60000;
+        statusPollTimer = setTimeout(async () => {
+          await fetchStatus();
+          scheduleStatusPoll();
+        }, delay);
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (statusPollTimer) clearTimeout(statusPollTimer);
+          statusPollTimer = null;
+        } else {
+          fetchStatus().finally(scheduleStatusPoll);
+        }
+      });
 
       function renderRunProgress(data) {
         const panel = document.getElementById("runProgressPanel");
@@ -1915,7 +1953,7 @@
           .join("");
       }
 
-      function applyViewMode(mode) {
+      function applyViewMode(mode, shouldRender = true) {
         viewMode = mode === "table" ? "table" : "grid";
         try {
           localStorage.setItem(VIEW_MODE_KEY, viewMode);
@@ -1928,6 +1966,7 @@
         if (tableEl) tableEl.style.display = viewMode === "table" ? "block" : "none";
         if (btnGrid) btnGrid.classList.toggle("active", viewMode === "grid");
         if (btnTable) btnTable.classList.toggle("active", viewMode === "table");
+        if (shouldRender) renderTable(true);
       }
 
       function renderSiteMeta(site) {
@@ -1969,52 +2008,57 @@
         return { statusBadge, responseBadge, threatText, lastCheck };
       }
 
-      function renderTable() {
-        const tbody = document.getElementById("sitesTableBody");
-        const gridEl = document.getElementById("sitesGridView");
-        const search = document
-          .getElementById("searchInput")
-          .value.toLowerCase();
-
-        let filtered = currentData.filter((site) => {
+      function getFilteredSites() {
+        const search = (document.getElementById("searchInput").value || "").toLowerCase();
+        return currentData.filter((site) => {
           const nameLower = String(site.site_name || "").toLowerCase();
           const urlLower = String(site.url || "").toLowerCase();
-          const matchesSearch =
-            nameLower.includes(search) || urlLower.includes(search);
+          const matchesSearch = nameLower.includes(search) || urlLower.includes(search);
           if (!matchesSearch) return false;
-
           if (activeFilter === "up") return site.is_up && !site.override_threat;
           if (activeFilter === "bot")
-            return (
-              site.is_bot_defender ||
-              (site.error_message && String(site.error_message).includes("403"))
-            );
-          if (activeFilter === "down")
-            return !site.is_up && !site.override_threat;
+            return site.is_bot_defender || (site.error_message && String(site.error_message).includes("403"));
+          if (activeFilter === "down") return !site.is_up && !site.override_threat;
           return true;
         });
+      }
 
+      function buildRenderSig(filtered) {
+        const ids = filtered.map((s) => `${s.id ?? ""}:${s.last_check_time ?? ""}:${s.is_up ? 1 : 0}:${s.override_threat ? 1 : 0}:${s.response_time_ms ?? ""}:${s.ssl_expiry ?? ""}:${s.domain_expiry ?? ""}:${snapshotTimes[String(s.id)] || ""}`).join("|");
+        return `${viewMode}::${activeFilter}::${(document.getElementById("searchInput").value || "").toLowerCase()}::${ids}`;
+      }
+
+      function renderTable(force = false) {
+        const tbody = document.getElementById("sitesTableBody");
+        const gridEl = document.getElementById("sitesGridView");
+        const filtered = getFilteredSites();
         renderedSites = filtered;
-        applyViewMode(viewMode);
+        applyViewMode(viewMode, false);
+
+        const sig = buildRenderSig(filtered);
+        if (!force && sig === lastRenderSig) return;
+        lastRenderSig = sig;
 
         if (filtered.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 2rem; color: var(--text-muted);">No sites match the criteria.</td></tr>`;
-          if (gridEl) {
+          if (viewMode === "table") {
+            tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 2rem; color: var(--text-muted);">No sites match the criteria.</td></tr>`;
+            gridEl.innerHTML = "";
+          } else {
             gridEl.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 2rem; color: var(--text-muted);">No sites match the criteria.</div>`;
+            tbody.innerHTML = "";
           }
           return;
         }
 
-        tbody.innerHTML = filtered
-          .map((site, idx) => {
-            const { statusBadge, responseBadge, threatText } = renderSiteMeta(site);
-            const deleteBtn = IS_ADMIN
-              ? `<button type="button" class="action-icon-btn js-delete-site" data-index="${idx}" title="Remove Site" style="margin-left: 4px; color: var(--accent-rose);">
-                                <i class="fa-solid fa-trash"></i>
-                            </button>`
-              : "";
-
-            return `
+        if (viewMode === "table") {
+          gridEl.innerHTML = "";
+          tbody.innerHTML = filtered
+            .map((site, idx) => {
+              const { statusBadge, responseBadge, threatText } = renderSiteMeta(site);
+              const deleteBtn = IS_ADMIN
+                ? `<button type="button" class="action-icon-btn js-delete-site" data-index="${idx}" title="Remove Site" style="margin-left: 4px; color: var(--accent-rose);"><i class="fa-solid fa-trash"></i></button>`
+                : "";
+              return `
                     <tr>
                         <td>
                             <span class="site-name">${escapeHtml(site.site_name)}</span>
@@ -2026,35 +2070,30 @@
                         <td><span style="font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(site.domain_expiry || "Unknown")}</span></td>
                         <td style="max-width: 250px; font-size: 0.85rem; color: var(--text-secondary);">${escapeHtml(threatText)}</td>
                         <td style="white-space: nowrap;">
-                            <button type="button" class="btn btn-secondary js-see-more" data-index="${idx}" style="padding: 0.3rem 0.55rem; font-size: 0.74rem; margin-right: 4px;">
-                                See more
-                            </button>
-                            <button type="button" class="action-icon-btn js-override-site" data-index="${idx}" title="Edit Override">
-                                <i class="fa-solid fa-pen"></i>
-                            </button>
+                            <button type="button" class="btn btn-secondary js-see-more" data-index="${idx}" style="padding: 0.3rem 0.55rem; font-size: 0.74rem; margin-right: 4px;">See more</button>
+                            <button type="button" class="action-icon-btn js-override-site" data-index="${idx}" title="Edit Override"><i class="fa-solid fa-pen"></i></button>
                             ${deleteBtn}
                         </td>
-                    </tr>
-                `;
-          })
-          .join("");
+                    </tr>`;
+            })
+            .join("");
+          return;
+        }
 
-        if (gridEl) {
-          gridEl.innerHTML = filtered
-            .map((site, idx) => {
-              const { statusBadge, responseBadge, threatText, lastCheck } = renderSiteMeta(site);
-              const deleteBtn = IS_ADMIN
-                ? `<button type="button" class="action-icon-btn js-delete-site" data-index="${idx}" title="Remove Site" style="color: var(--accent-rose);">
-                    <i class="fa-solid fa-trash"></i>
-                  </button>`
-                : "";
-              const previewUrl = safeHttpUrl(site.url);
-              const snapshotHtml = previewUrl
-                ? `<iframe src="${escapeHtml(previewUrl)}" title="Live preview of ${escapeHtml(site.site_name || "site")}" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;border:0;background:#111;"></iframe>
-                   <a href="${escapeHtml(previewUrl)}" target="_blank" rel="noopener noreferrer" style="position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,0.72);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:0.2rem 0.45rem;font-size:0.68rem;text-decoration:none;">Open <i class="fa-solid fa-arrow-up-right-from-square" style="font-size:0.62rem;"></i></a>`
-                : `<div class="snapshot-placeholder"><i class="fa-regular fa-image"></i><span>No URL available</span></div>`;
+        tbody.innerHTML = "";
+        gridEl.innerHTML = filtered
+          .map((site, idx) => {
+            const { statusBadge, responseBadge, threatText, lastCheck } = renderSiteMeta(site);
+            const deleteBtn = IS_ADMIN
+              ? `<button type="button" class="action-icon-btn js-delete-site" data-index="${idx}" title="Remove Site" style="color: var(--accent-rose);"><i class="fa-solid fa-trash"></i></button>`
+              : "";
+            const sid = site.id;
+            const snapTs = sid != null ? (snapshotTimes[String(sid)] || snapshotTimes[sid]) : null;
+            const snapshotHtml = snapTs
+              ? `<img src="/api/sites/${encodeURIComponent(String(sid))}/snapshot?v=${encodeURIComponent(String(snapTs))}" alt="Snapshot of ${escapeHtml(site.site_name || "site")}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;object-position:top;background:#111;" />`
+              : `<div class="snapshot-placeholder"><i class="fa-regular fa-image"></i><span>No snapshot yet</span></div>`;
 
-              return `
+            return `
                 <article class="site-card">
                   <div class="site-snapshot">${snapshotHtml}</div>
                   <div class="site-card-body">
@@ -2100,10 +2139,37 @@
                     </div>
                   </div>
                 </article>`;
-            })
-            .join("");
+          })
+          .join("");
+      }
 
-        }
+      let currentDetailsSiteUrl = "";
+
+      function clearLivePreview() {
+        const mount = document.getElementById("siteLivePreviewMount");
+        const wrap = document.getElementById("siteLivePreviewWrap");
+        if (mount) mount.innerHTML = "";
+        if (wrap) wrap.style.display = "none";
+      }
+
+      function loadLivePreview() {
+        const mount = document.getElementById("siteLivePreviewMount");
+        const wrap = document.getElementById("siteLivePreviewWrap");
+        const safeUrl = safeHttpUrl(currentDetailsSiteUrl);
+        if (!mount || !wrap || !safeUrl) return;
+        mount.innerHTML = "";
+        const iframe = document.createElement("iframe");
+        iframe.src = safeUrl;
+        iframe.title = "Live site preview";
+        iframe.loading = "lazy";
+        iframe.referrerPolicy = "no-referrer";
+        iframe.setAttribute("sandbox", "allow-same-origin allow-forms allow-scripts allow-popups");
+        iframe.style.width = "100%";
+        iframe.style.height = "100%";
+        iframe.style.border = "0";
+        iframe.style.background = "#111";
+        mount.appendChild(iframe);
+        wrap.style.display = "block";
       }
 
       async function openSiteDetailsModal(site) {
@@ -2113,6 +2179,8 @@
         const bodyEl = document.getElementById("siteDetailsBody");
         if (!modal || !bodyEl) return;
 
+        currentDetailsSiteUrl = site.url || "";
+        clearLivePreview();
         titleEl.textContent = site.site_name || "Site Details";
         subEl.textContent = site.url || "";
         bodyEl.innerHTML = '<p style="color: var(--text-muted);">Loading assessment scores, findings, and history...</p>';
@@ -2233,9 +2301,19 @@
       document.getElementById("btnViewGrid").addEventListener("click", () => applyViewMode("grid"));
       document.getElementById("btnViewTable").addEventListener("click", () => applyViewMode("table"));
       document.getElementById("btnCloseDetailsModal").addEventListener("click", () => {
+        clearLivePreview();
         document.getElementById("siteDetailsModal").classList.remove("active");
       });
-      applyViewMode(viewMode);
+      document.getElementById("btnLoadLivePreview").addEventListener("click", loadLivePreview);
+      document.getElementById("btnRemoveLivePreview").addEventListener("click", clearLivePreview);
+      document.getElementById("siteDetailsModal").addEventListener("click", (e) => {
+        if (e.target && e.target.id === "siteDetailsModal") {
+          clearLivePreview();
+          e.currentTarget.classList.remove("active");
+        }
+      });
+      applyViewMode(viewMode, false);
+      renderTable(true);
 
       function filterTable(filter, btn) {
         activeFilter = filter;
@@ -2743,12 +2821,11 @@
         }
       }
 
-      // Initial fetch & interval
-      fetchStatus();
+      // Initial fetch & adaptive polling (pause when tab is hidden)
+      fetchStatus().finally(scheduleStatusPoll);
       loadOAuthStatus();
       refreshAdminSection();
-      setInterval(fetchStatus, 10000);
-      setInterval(loadOAuthStatus, 30000);
+      setInterval(() => { if (!document.hidden) loadOAuthStatus(); }, 30000);
     </script>
   </body>
 </html>
