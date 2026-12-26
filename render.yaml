@@ -23,6 +23,7 @@ services:
       # SECRET_KEY           — random 32+ char string
       # TOKEN_ENCRYPTION_KEY — Fernet key (see .env.example for how to generate)
       # ADMIN_EMAIL          — Google account email of the first admin
+      # ADMIN_PASSWORD       — password for email/password login (8+ chars, required)
       # GMAIL_CLIENT_ID      — from Google Cloud Console OAuth 2.0 credentials
       # GMAIL_CLIENT_SECRET  — from Google Cloud Console OAuth 2.0 credentials
       # OAUTH_REDIRECT_URI   — https://<your-render-host>/oauth2callback
