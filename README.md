@@ -92,9 +92,9 @@ alembic upgrade head
 uvicorn app:app --reload
 ```
 
-Open http://localhost:8000 and click **Continue with Google**. Sign in with
-`ADMIN_EMAIL`. The app creates the admin record, issues a session, and shows
-the dashboard.
+Open http://localhost:8000 and sign in with `ADMIN_EMAIL` and
+`ADMIN_PASSWORD`, or click **Continue with Google**. The app creates the admin
+record, issues a session, and shows the dashboard.
 
 ---
 
@@ -128,6 +128,7 @@ uses `create_all` via `ALLOW_SQLITE_FALLBACK=1`.
 | `SECRET_KEY`           | 64-char random hex string                              |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key (see above)                                 |
 | `ADMIN_EMAIL`          | Your Gmail address                                     |
+| `ADMIN_PASSWORD`       | Password for email/password login (8+ chars, required) |
 | `GMAIL_CLIENT_ID`      | From Google Cloud Console                              |
 | `GMAIL_CLIENT_SECRET`  | From Google Cloud Console                              |
 | `OAUTH_REDIRECT_URI`   | `https://<your-render-host>/oauth2callback`            |
