@@ -45,6 +45,8 @@ class User(Base):
     name = Column(String, nullable=True)
     role = Column(String, nullable=False, default="member")   # "admin" | "member"
     is_active = Column(Boolean, nullable=False, default=True)
+    # PBKDF2 hash for email/password login; NULL when the user has no password.
+    password_hash = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         DateTime,
@@ -356,6 +358,33 @@ def _user_to_dict(row: User) -> dict:
     }
 
 
+def get_user_password_hash(user_id: int) -> str | None:
+    """Return the stored password hash of a user, or None."""
+    session = Session()
+    try:
+        row = session.query(User.password_hash).filter(User.id == user_id).first()
+        return row[0] if row else None
+    finally:
+        session.close()
+
+
+def get_user_auth_by_email(email: str) -> dict | None:
+    """Return id, active flag and password_hash for email/password login."""
+    session = Session()
+    try:
+        row = session.query(User).filter(User.email == email.lower().strip()).first()
+        if not row:
+            return None
+        return {
+            "id": row.id,
+            "email": row.email,
+            "is_active": row.is_active,
+            "password_hash": row.password_hash,
+        }
+    finally:
+        session.close()
+
+
 def create_or_update_user(email: str, name: str | None = None, role: str = "member") -> dict:
     """
     Upsert a user record.  Called after a successful Google sign-in for a
@@ -381,19 +410,30 @@ def create_or_update_user(email: str, name: str | None = None, role: str = "memb
 
 
 def seed_admin_if_missing() -> None:
-    """Create the first admin user from ADMIN_EMAIL if no users exist yet."""
+    """Ensure the admin from ADMIN_EMAIL exists and uses ADMIN_PASSWORD."""
     if not config.ADMIN_EMAIL:
         return
+    import auth
+
+    email = config.ADMIN_EMAIL.lower().strip()
+    password = config.ADMIN_PASSWORD or ""
     session = Session()
     try:
-        count = session.query(User).count()
-        if count == 0:
-            session.add(User(
-                email=config.ADMIN_EMAIL.lower().strip(),
+        row = session.query(User).filter(User.email == email).first()
+        changed = False
+        if row is None:
+            row = User(
+                email=email,
                 name="Admin",
                 role="admin",
                 is_active=True,
-            ))
+            )
+            session.add(row)
+            changed = True
+        if password and not auth.verify_password(password, row.password_hash):
+            row.password_hash = auth.hash_password(password)
+            changed = True
+        if changed:
             session.commit()
     finally:
         session.close()
@@ -428,13 +468,19 @@ def list_users_with_gmail_status() -> list[dict]:
             info["gmail_granted"] = gmail_granted
             info["has_refresh_token"] = has_refresh
             info["gmail_working"] = gmail_working
+            info["has_password"] = bool(u.password_hash)
             result.append(info)
         return result
     finally:
         session.close()
 
 
-def add_user(email: str, name: str | None = None, role: str = "member") -> dict:
+def add_user(
+    email: str,
+    name: str | None = None,
+    role: str = "member",
+    password: str | None = None,
+) -> dict:
     """Create a new pre-approved user. Raises ValueError on invalid input or duplicate."""
     clean_email = (email or "").lower().strip()
     if not clean_email or "@" not in clean_email:
@@ -442,6 +488,12 @@ def add_user(email: str, name: str | None = None, role: str = "member") -> dict:
     clean_role = (role or "member").strip().lower()
     if clean_role not in ("admin", "member"):
         raise ValueError("Role must be 'admin' or 'member'.")
+    password_hash = None
+    if password:
+        if len(password) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        import auth
+        password_hash = auth.hash_password(password)
 
     session = Session()
     try:
@@ -453,6 +505,7 @@ def add_user(email: str, name: str | None = None, role: str = "member") -> dict:
             name=(name or "").strip() or None,
             role=clean_role,
             is_active=True,
+            password_hash=password_hash,
         )
         session.add(row)
         session.commit()
@@ -467,15 +520,22 @@ def update_user_account(
     role: str | None = None,
     is_active: bool | None = None,
     name: str | None = None,
+    password: str | None = None,
 ) -> dict:
     """
-    Update a user's role, active state, and/or name.
+    Update a user's role, active state, name, and/or password.
     Refuses to deactivate or demote the last active admin.
     """
     if role is not None:
         role = role.strip().lower()
         if role not in ("admin", "member"):
             raise ValueError("Role must be 'admin' or 'member'.")
+    password_hash = None
+    if password is not None:
+        if len(password) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        import auth
+        password_hash = auth.hash_password(password)
 
     session = Session()
     try:
@@ -503,6 +563,8 @@ def update_user_account(
         row.is_active = new_active
         if name is not None:
             row.name = name.strip() or None
+        if password_hash is not None:
+            row.password_hash = password_hash
         row.updated_at = datetime.now(timezone.utc)
         session.commit()
         session.refresh(row)

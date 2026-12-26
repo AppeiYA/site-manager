@@ -480,13 +480,18 @@ def test_get_latest_pdf_report(admin_client):
     assert len(res.content) > 500
 
 
-def test_send_email_error_returns_valid_json(admin_client):
-    with patch("mailer.send_email", side_effect=RuntimeError("SMTP Auth failed")):
-        res = admin_client.post("/api/send-email", json={"report_type": "Daily"})
-    assert res.status_code == 500
+def test_send_email_returns_prefilled_mailto(admin_client):
+    res = admin_client.post("/api/send-email", json={"report_type": "Daily", "recipient": "boss@example.com"})
+    assert res.status_code == 200
     data = res.json()
-    assert data["status"] == "error"
-    assert "SMTP Auth failed" in data["message"]
+    assert data["status"] == "success"
+    assert data["mode"] == "mailto"
+    assert data["mailto_url"].startswith("mailto:boss%40example.com?subject=")
+    assert "body=" in data["mailto_url"]
+    assert data["subject"] in data["mailto_url"] or "subject=" in data["mailto_url"]
+    assert data["pdf_filename"].endswith(".pdf")
+    assert len(data["body"]) <= 1200
+    assert len(data["mailto_url"]) <= 3500
 
 
 def test_get_report_history_api(admin_client):

@@ -25,6 +25,7 @@ _TEST_VARS = {
     # Fernet key: exactly 32 bytes base64url-encoded.
     "TOKEN_ENCRYPTION_KEY": "dGVzdC10b2tlbi1lbmNyeXB0aW9uLWtleS10ZXN0",
     "ADMIN_EMAIL": "admin@test.example.com",
+    "ADMIN_PASSWORD": "test-admin-password",
     "GMAIL_CLIENT_ID": "test-client-id-for-pytest.apps.googleusercontent.com",
     "GMAIL_CLIENT_SECRET": "test-client-secret",
     "ALLOW_SQLITE_FALLBACK": "0",

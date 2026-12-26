@@ -22,6 +22,7 @@ New OAuth flow
 """
 
 import os
+import re
 import logging
 import urllib.parse
 from contextlib import asynccontextmanager
@@ -47,6 +48,7 @@ from auth import (
     exchange_code,
     parse_oauth_cookie_value,
     verify_id_token,
+    verify_password,
     verify_session_token,
     STATE_COOKIE_NAME,
 )
@@ -364,12 +366,14 @@ class AddUserRequest(BaseModel):
     email: str
     name: Optional[str] = None
     role: str = "member"
+    password: Optional[str] = None
 
 
 class UpdateUserRequest(BaseModel):
     name: Optional[str] = None
     role: Optional[str] = None
     is_active: Optional[bool] = None
+    password: Optional[str] = None
 
 
 class SetSenderRequest(BaseModel):
@@ -385,8 +389,9 @@ def get_login_page(request: Request):
     if _get_session_user(request):
         return RedirectResponse(url="/", status_code=303)
     oauth_error = request.query_params.get("error")
+    notice = request.query_params.get("notice")
     return templates.TemplateResponse(
-        request, "login.html", {"oauth_error": oauth_error}
+        request, "login.html", {"oauth_error": oauth_error, "notice": notice}
     )
 
 
@@ -396,6 +401,39 @@ def _is_https_request(request: Request) -> bool:
     if forwarded_proto:
         return forwarded_proto.split(",")[0].strip().lower() == "https"
     return request.url.scheme == "https"
+
+
+@app.post("/login")
+async def post_login(request: Request):
+    """Email/password sign-in. Sets the same session cookie as Google OAuth."""
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    form = urllib.parse.parse_qs(raw_body)
+    email = (form.get("email") or [""])[0]
+    password = (form.get("password") or [""])[0]
+    clean_email = (email or "").lower().strip()
+    auth_row = db.get_user_auth_by_email(clean_email) if clean_email else None
+    if not auth_row or not verify_password(password, auth_row.get("password_hash")):
+        logger.warning("Password sign-in failed for %s.", clean_email)
+        return RedirectResponse(url="/login?error=invalid_credentials", status_code=303)
+
+    if not auth_row.get("is_active"):
+        logger.warning("Password sign-in rejected for deactivated account: %s", clean_email)
+        return RedirectResponse(url="/login?error=account_inactive", status_code=303)
+
+    session_token = create_session_token(auth_row["id"])
+    response = RedirectResponse(url="/", status_code=303)
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        value=session_token,
+        max_age=config.SESSION_MAX_AGE_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    db.log_audit_event("login_password", user=db.get_user_by_id(auth_row["id"]), target=clean_email)
+    logger.info("User %s signed in with email and password.", clean_email)
+    return response
 
 
 def _normalize_report_type(report_type: str) -> str:
@@ -834,11 +872,110 @@ def get_latest_pdf(report_type: str = "Daily", user: dict = Depends(_require_aut
     )
 
 
+# Keep the plain-text body small so mailto: links are not cut off by mail apps.
+_MAILTO_BODY_MAX = 1200
+
+
+def _short_text(text, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "..."
+
+
+def _parse_report_date(value) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _compact_mailto_body(
+    report_type: str, results: list[dict], pdf_filename: str, now: datetime
+) -> str:
+    """Build a short plain-text body that fits in a mailto: link."""
+    latest = list(report._latest_per_site(results).values())
+    total = len(latest)
+    up = 0
+    issues: list[str] = []
+    expiring: list[str] = []
+
+    for r in latest:
+        name = _short_text(r.get("site_name") or r.get("url") or "Unknown", 32)
+        if r.get("override_threat"):
+            up += 1
+        elif not r.get("is_up", True):
+            err = r.get("error_message") or "No response"
+            if r.get("is_bot_defender") or "403" in str(err):
+                reason = "Bot Defender (403)"
+            else:
+                reason = _short_text(err, 50)
+            issues.append(f"- {name}: DOWN - {reason}")
+        else:
+            up += 1
+
+        for label, key in (("SSL", "ssl_expiry"), ("Domain", "domain_expiry")):
+            dt = _parse_report_date(r.get(key))
+            if dt is not None and (dt - now).days <= config.EXPIRY_WARNING_DAYS:
+                expiring.append(f"- {name}: {label} expires {dt.strftime('%d %b %Y')}")
+
+    if report_type == "Weekly":
+        title = f"Weekly Website Monitoring Summary - {now.strftime('%d %b %Y')}"
+    else:
+        title = f"Daily Website Monitoring Report - {now.strftime('%d %b %Y')}"
+    summary = (
+        f"{total} sites | up: {up} | down: {len(issues)} | expiring soon: {len(expiring)}"
+    )
+
+    details: list[str] = []
+    if issues:
+        details.append("Issues:")
+        details.extend(issues)
+    if expiring:
+        details.append("Expiring soon:")
+        details.extend(expiring)
+    if not details:
+        details.append("No issues and nothing expiring soon.")
+
+    footer = f"PDF: {pdf_filename} - download it from the dashboard to attach."
+    head_lines = [title, summary]
+    budget = _MAILTO_BODY_MAX - len("\n".join(head_lines)) - len(footer) - 20
+
+    included: list[str] = []
+    for line in details:
+        if len(line) + 1 > budget:
+            break
+        included.append(line)
+        budget -= len(line) + 1
+
+    body_lines = head_lines + [""] + included
+    remaining = len(details) - len(included)
+    if remaining > 0:
+        body_lines.append(f"...and {remaining} more - see the PDF.")
+    body_lines.extend(["", footer])
+    body = "\n".join(body_lines)
+    if len(body) > _MAILTO_BODY_MAX:
+        body = body[: _MAILTO_BODY_MAX - 3].rstrip() + "..."
+    return body
+
+
 @app.post("/api/send-email")
 def send_email_report(req: SendEmailRequest, user: dict = Depends(_require_auth)):
+    """Build the report and return a mailto: link instead of sending server-side.
+
+    The browser opens the user's email app with subject and body filled in.
+    A PDF cannot be attached through mailto:, so the PDF filename is included
+    for the user to attach after downloading it from the dashboard.
+    """
     now = datetime.now(timezone.utc)
     report_type = _normalize_report_type(req.report_type)
-    recipient = req.recipient or config.EMAIL_TO
+    recipient = (req.recipient or config.EMAIL_TO or "").strip()
     pdf_path = os.path.join(
         REPORTS_DIR, f"{report_type.lower()}_report_{now.strftime('%Y-%m-%d')}.pdf"
     )
@@ -847,37 +984,29 @@ def send_email_report(req: SendEmailRequest, user: dict = Depends(_require_auth)
         rows = db.get_week_results()
         formatted = _format_results(rows) if rows else runtime_state["current_results"]
         generate_pdf_report(formatted, output_filename=pdf_path, report_type="Weekly", report_date=now)
-        html_body = report.build_weekly_report_html(formatted)
         subject = f"Weekly Website Monitoring Summary Report — {now.strftime('%d %b %Y')}"
     else:
         formatted = runtime_state["current_results"]
         if not os.path.exists(pdf_path):
             generate_pdf_report(formatted, output_filename=pdf_path, report_type="Daily", report_date=now)
-        html_body = report.build_daily_report_html(formatted)
         subject = f"Daily Website Monitoring Report — {now.strftime('%d %b %Y')}"
 
-    try:
-        mailer.send_email(
-            subject=subject,
-            html_body=html_body,
-            to=recipient,
-            attachment_path=pdf_path,
-            sender_user_id=user["id"],
-        )
-        db.save_report_history(report_type, recipient, pdf_path, "SENT")
-        db.log_audit_event("report_sent", user=user, target=report_type, details=f"to={recipient}")
-        return {
-            "status": "success",
-            "message": f"{report_type} report emailed to {recipient}!",
-        }
-    except Exception as exc:
-        logger.error("Failed to send email: %s", exc, exc_info=True)
-        db.save_report_history(report_type, recipient, pdf_path, "FAILED")
-        db.log_audit_event("report_failed", user=user, target=report_type, details=f"to={recipient}: {exc}")
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "message": f"Failed to send email: {exc}"},
-        )
+    pdf_filename = os.path.basename(pdf_path)
+    body = _compact_mailto_body(report_type, formatted, pdf_filename, now)
+    mailto_url = (
+        f"mailto:{urllib.parse.quote(recipient)}?"
+        f"subject={urllib.parse.quote(subject)}&body={urllib.parse.quote(body)}"
+    )
+    db.log_audit_event("report_prepared", user=user, target=report_type, details=f"to={recipient}")
+    return {
+        "status": "success",
+        "mode": "mailto",
+        "mailto_url": mailto_url,
+        "subject": subject,
+        "body": body,
+        "pdf_filename": pdf_filename,
+        "message": f"Opening your email app with the {report_type} report ready for {recipient or 'your recipient'}. Attach {pdf_filename} for the PDF.",
+    }
 
 
 @app.get("/api/reports/history")
@@ -1002,7 +1131,7 @@ def admin_list_users(user: dict = Depends(_require_admin)):
 @app.post("/api/admin/users")
 def admin_add_user(req: AddUserRequest, user: dict = Depends(_require_admin)):
     try:
-        created = db.add_user(email=req.email, name=req.name, role=req.role)
+        created = db.add_user(email=req.email, name=req.name, role=req.role, password=req.password)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     db.log_audit_event(
@@ -1024,16 +1153,20 @@ def admin_update_user(
             role=req.role,
             is_active=req.is_active,
             name=req.name,
+            password=req.password,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    details = f"role={updated['role']}, is_active={updated['is_active']}"
+    if req.password is not None:
+        details += ", password reset"
     db.log_audit_event(
         "user_updated",
         user=user,
         target=updated["email"],
-        details=f"role={updated['role']}, is_active={updated['is_active']}",
+        details=details,
     )
     return {"status": "success", "user": updated}
 
