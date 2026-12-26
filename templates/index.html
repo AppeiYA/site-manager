@@ -1514,6 +1514,33 @@
               <option value="admin">Admin</option>
             </select>
           </div>
+          <div style="flex: 1; min-width: 160px">
+            <label
+              for="newUserPassword"
+              style="
+                display: block;
+                font-size: 0.8rem;
+                color: var(--text-secondary);
+                margin-bottom: 0.4rem;
+              "
+              >Password (optional, min 8 chars)</label
+            >
+            <input
+              type="password"
+              id="newUserPassword"
+              minlength="8"
+              autocomplete="new-password"
+              placeholder="For email/password login"
+              style="
+                width: 100%;
+                background: rgba(0, 0, 0, 0.4);
+                border: 1px solid var(--border-glass);
+                border-radius: 8px;
+                padding: 0.55rem 0.75rem;
+                color: var(--text-primary);
+              "
+            />
+          </div>
           <button type="submit" class="btn btn-emerald">
             <i class="fa-solid fa-user-plus"></i> Add User
           </button>
@@ -1814,6 +1841,7 @@
       };
 
       const IS_ADMIN = {{ (current_user.role == 'admin') | tojson if current_user else 'false' }};
+      const CURRENT_USER_ID = {{ (current_user.id if current_user else none) | tojson }};
       const VIEW_MODE_KEY = "sm_view_mode";
       let viewMode = "grid";
       try {
@@ -2483,11 +2511,10 @@
       async function sendEmailReport(type) {
         if (
           !confirm(
-            `Are you sure you want to send the ${type} report email to ${document.getElementById("recipientDisplay").innerText}?`,
+            `Open your email app with the ${type} report ready for ${document.getElementById("recipientDisplay").innerText}?`,
           )
         )
           return;
-        showToast(`Sending ${type} report email...`);
         try {
           const res = await fetch("/api/send-email", {
             method: "POST",
@@ -2502,13 +2529,15 @@
             data = { message: text || "Unexpected response from server" };
           }
 
-          if (res.ok && data.status !== "error") {
+          if (res.ok && data.status !== "error" && data.mailto_url) {
             showToast(
-              data.message || `${type} report email sent successfully!`,
+              data.message ||
+                `Opening your email app. Attach ${data.pdf_filename} if you need the PDF.`,
             );
+            window.location.href = data.mailto_url;
           } else {
             alert(
-              "Failed to send email:\n\n" +
+              "Failed to prepare email:\n\n" +
                 (data.message || data.detail || text),
             );
           }
@@ -2659,7 +2688,10 @@
                     ? '<span class="badge badge-up">Active</span>'
                     : '<span class="badge badge-down">Inactive</span>'
                 }</td>
-                <td>
+                <td style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary js-set-password" data-user-id="${Number(u.id)}" data-user-email="${escapeHtml(u.email)}" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">
+                    ${u.has_password ? "Reset Password" : "Set Password"}
+                  </button>
                   <button type="button" class="btn btn-secondary js-toggle-active" data-user-id="${Number(u.id)}" data-next-active="${u.is_active ? "0" : "1"}" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">
                     ${u.is_active ? "Deactivate" : "Reactivate"}
                   </button>
@@ -2763,10 +2795,11 @@
             const email = document.getElementById("newUserEmail").value.trim();
             const name = document.getElementById("newUserName").value.trim();
             const role = document.getElementById("newUserRole").value;
+            const password = document.getElementById("newUserPassword")?.value || null;
             const res = await fetch("/api/admin/users", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ email, name: name || null, role }),
+              body: JSON.stringify({ email, name: name || null, role, password }),
             });
             const data = await res.json();
             if (res.ok) {
@@ -2801,6 +2834,44 @@
           });
 
           usersTbody.addEventListener("click", async (e) => {
+            const pwBtn = e.target.closest(".js-set-password");
+            if (pwBtn) {
+              const userId = Number(pwBtn.dataset.userId);
+              const userEmail = pwBtn.dataset.userEmail || "this user";
+              const password = window.prompt(`Enter a new password for ${userEmail} (at least 8 characters):`);
+              if (password === null) return;
+              if (password.length < 8) {
+                alert("Password must be at least 8 characters.");
+                return;
+              }
+              const confirmPw = window.prompt("Type the same password again to confirm:");
+              if (confirmPw !== password) {
+                alert("Passwords do not match.");
+                return;
+              }
+              const res = await fetch(`/api/admin/users/${userId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ password }),
+              });
+              const data = await res.json();
+              if (res.ok) {
+                if (userId === CURRENT_USER_ID) {
+                  // The reset invalidated this admin's own session.
+                  showToast("Password updated. Please sign in again.");
+                  setTimeout(() => {
+                    window.location.href = "/login?notice=password_updated";
+                  }, 1500);
+                  return;
+                }
+                showToast(`Password updated for ${userEmail}.`);
+              } else {
+                alert("Failed to update password: " + (data.detail || data.message || "Error"));
+              }
+              refreshAdminSection();
+              return;
+            }
+
             const toggleBtn = e.target.closest(".js-toggle-active");
             if (!toggleBtn) return;
             const userId = Number(toggleBtn.dataset.userId);

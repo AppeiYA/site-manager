@@ -234,8 +234,7 @@ def test_audit_logs_record_user_actions():
 
         member_tc.post("/api/run-check")
     member_tc.post("/api/override", json={"url": unique_url, "override_threat": "Checked", "is_up": True})
-    with patch("mailer.send_email"):
-        member_tc.post("/api/send-email", json={"report_type": "Daily"})
+    member_tc.post("/api/send-email", json={"report_type": "Daily"})
     admin_tc.delete(f"/api/sites/{site_id}")
 
     logs = admin_tc.get("/api/admin/audit?limit=50").json()["logs"]
@@ -244,7 +243,7 @@ def test_audit_logs_record_user_actions():
     assert ("site_added", admin["email"]) in actions_by_user
     assert ("site_deleted", admin["email"]) in actions_by_user
     assert ("override_applied", member["email"]) in actions_by_user
-    assert ("report_sent", member["email"]) in actions_by_user
+    assert ("report_prepared", member["email"]) in actions_by_user
 
 
 def test_admin_section_hidden_from_member():

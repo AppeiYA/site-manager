@@ -138,6 +138,20 @@
       }
 
       /* ---- Error banner ---- */
+      .notice-banner {
+        background: rgba(16, 185, 129, 0.15);
+        border: 1px solid rgba(16, 185, 129, 0.4);
+        color: #6ee7b7;
+        padding: 0.75rem 1rem;
+        border-radius: 10px;
+        font-size: 0.85rem;
+        margin-bottom: 1.5rem;
+        display: flex;
+        align-items: flex-start;
+        gap: 0.6rem;
+        text-align: left;
+      }
+
       .error-banner {
         background: rgba(244, 63, 94, 0.15);
         border: 1px solid rgba(244, 63, 94, 0.35);
@@ -166,6 +180,60 @@
         80% {
           transform: translateX(6px);
         }
+      }
+
+      /* ---- Email / password form ---- */
+      .login-form {
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
+        text-align: left;
+      }
+
+      .login-form label {
+        display: block;
+        font-size: 0.8rem;
+        color: var(--text-secondary);
+        margin-bottom: 0.35rem;
+      }
+
+      .login-form input {
+        width: 100%;
+        background: rgba(0, 0, 0, 0.4);
+        border: 1px solid var(--border-glass);
+        border-radius: 10px;
+        padding: 0.75rem 0.9rem;
+        color: var(--text-primary);
+        font-size: 0.9rem;
+        font-family: "Inter", sans-serif;
+        outline: none;
+        transition: border-color 0.2s ease;
+      }
+
+      .login-form input:focus {
+        border-color: var(--accent-blue);
+      }
+
+      .btn-signin {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.6rem;
+        width: 100%;
+        background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
+        color: #fff;
+        border: none;
+        border-radius: 12px;
+        padding: 0.85rem 1.25rem;
+        font-size: 0.95rem;
+        font-weight: 600;
+        font-family: "Inter", sans-serif;
+        cursor: pointer;
+        transition: opacity 0.2s ease;
+      }
+
+      .btn-signin:hover {
+        opacity: 0.92;
       }
 
       /* ---- Google button ---- */
@@ -235,7 +303,19 @@
         <i class="fa-solid fa-shield-halved"></i>
       </div>
       <h1>Site Monitor Control Center</h1>
-      <p class="subtitle">Sign in with your Google account to continue</p>
+      <p class="subtitle">Sign in to continue</p>
+
+      {% if notice == "password_updated" %}
+      <div class="notice-banner">
+        <i
+          class="fa-solid fa-circle-check"
+          style="margin-top: 2px; flex-shrink: 0"
+        ></i>
+        <span>
+          Your password was updated. Sign in again with your new password.
+        </span>
+      </div>
+      {% endif %}
 
       {% if oauth_error %}
       <div class="error-banner">
@@ -251,14 +331,44 @@
           "state_mismatch" or oauth_error == "state_invalid" or oauth_error ==
           "state_missing" %} Sign-in failed: security check failed. Please try
           again. {% elif oauth_error == "id_token_invalid" %} Sign-in failed:
-          could not verify your Google identity. Please try again. {% elif
-          oauth_error == "token_exchange_failed" %} Sign-in failed: could not
-          complete authentication with Google. Please try again. {% else %}
+          could not verify your Google identity. Please try again.           {% elif oauth_error == "token_exchange_failed" %} Sign-in failed: could not
+          complete authentication with Google. Please try again. {% elif oauth_error ==
+          "invalid_credentials" %} Invalid email or password. Please try again. {% else %}
           Sign-in failed: {{ oauth_error | replace("_", " ") }}. Please try
           again. {% endif %}
         </span>
       </div>
       {% endif %}
+
+      <form class="login-form" action="/login" method="post">
+        <div>
+          <label for="loginEmail">Email</label>
+          <input
+            type="email"
+            id="loginEmail"
+            name="email"
+            required
+            autocomplete="username"
+            placeholder="you@example.com"
+          />
+        </div>
+        <div>
+          <label for="loginPassword">Password</label>
+          <input
+            type="password"
+            id="loginPassword"
+            name="password"
+            required
+            autocomplete="current-password"
+            placeholder="Your password"
+          />
+        </div>
+        <button type="submit" class="btn-signin">
+          <i class="fa-solid fa-right-to-bracket"></i> Sign in with email
+        </button>
+      </form>
+
+      <div class="divider">or</div>
 
       <a href="/auth/google" class="btn-google">
         <!-- Inline Google "G" logo SVG to avoid external fetch -->

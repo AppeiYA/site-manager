@@ -81,8 +81,9 @@ TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY", "")
 SESSION_COOKIE_NAME = "sm_session"
 SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "7"))
 
-# First admin — seeded from this address on first login.
+# First admin — seeded from these values on startup (Google or email/password login).
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 ALLOWED_EMAILS = {
     email.strip().lower()
     for email in os.getenv("ALLOWED_EMAILS", "").split(",")
@@ -120,6 +121,7 @@ _REQUIRED: list[tuple[str, str, int]] = [
     ("SECRET_KEY",          "SECRET_KEY",          32),
     ("TOKEN_ENCRYPTION_KEY","TOKEN_ENCRYPTION_KEY", 32),
     ("ADMIN_EMAIL",         "ADMIN_EMAIL",           5),
+    ("ADMIN_PASSWORD",      "ADMIN_PASSWORD",        8),
     ("GMAIL_CLIENT_ID",     "GMAIL_CLIENT_ID",       10),
     ("GMAIL_CLIENT_SECRET", "GMAIL_CLIENT_SECRET",   5),
 ]

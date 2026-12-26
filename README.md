@@ -8,14 +8,22 @@ PostgreSQL, shown on a live dashboard, and emailed as daily/weekly PDF reports.
 
 ## Authentication
 
-**Google OAuth 2.0 is the only login mechanism.** PIN login has been removed.
+Two login options are supported: **email + password** and **Google OAuth 2.0**.
 
-- Sign in with the Google account listed as `ADMIN_EMAIL` on first use.
-  That account becomes the first admin automatically.
-- An admin must add further accounts before they can sign in.
+- The admin account is created on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+  It can sign in with email + password or with Google.
+- An admin can add further accounts (with an optional password) before they can sign in.
+- Passwords are stored as salted PBKDF2-SHA256 hashes.
 - Deactivating a user ends their access immediately.
 - OAuth state and PKCE are verified on every callback.
 - Refresh tokens are encrypted at rest (Fernet/AES-128) using `TOKEN_ENCRYPTION_KEY`.
+
+### Sending reports from the dashboard
+
+**Send Daily Report** and **Forward Weekly Report** open the user's own email
+app with the subject and body filled in. The PDF cannot be attached through a
+`mailto:` link, so the user downloads it from the dashboard and attaches it.
+Scheduled reports are still sent by the server through Gmail/SMTP.
 
 ---
 
@@ -47,7 +55,8 @@ PostgreSQL, shown on a live dashboard, and emailed as daily/weekly PDF reports.
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SECRET_KEY`           | Random string ≥ 32 chars. Signs session cookies. Generate: `python -c "import secrets; print(secrets.token_hex(32))"`                                 |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key for encrypting OAuth refresh tokens. Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `ADMIN_EMAIL`          | Google account email of the first admin. Created automatically on first sign-in.                                                                      |
+| `ADMIN_EMAIL`          | Email of the first admin. Created automatically on startup.                                                                                           |
+| `ADMIN_PASSWORD`       | Password for the admin email/password login (at least 8 characters).                                                                                   |
 | `ALLOWED_EMAILS`       | Comma-separated additional Google accounts; each is added as a member on first sign-in.                                                               |
 | `GMAIL_CLIENT_ID`      | From Google Cloud Console OAuth 2.0 credentials.                                                                                                      |
 | `GMAIL_CLIENT_SECRET`  | From Google Cloud Console OAuth 2.0 credentials.                                                                                                      |
@@ -60,7 +69,6 @@ PostgreSQL, shown on a live dashboard, and emailed as daily/weekly PDF reports.
 | `DATABASE_URL`                    | PostgreSQL connection string. Defaults to `postgresql+psycopg2:///site_monitor`.                                                |
 | `EMAIL_TO`                        | Report recipient email address.                                                                                                 |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | SMTP fallback for scheduled reports when OAuth is unavailable.                                                                  |
-| `ADMIN_EMAIL`                     | (Also required above.)                                                                                                          |
 
 See `.env.example` for the full list including assessment provider keys.
 

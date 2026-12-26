@@ -69,15 +69,59 @@ def decrypt_token(ciphertext: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Password hashing (PBKDF2-HMAC-SHA256, stdlib only)
+# ---------------------------------------------------------------------------
+
+_PBKDF2_ITERATIONS = 600_000
+
+
+def hash_password(password: str) -> str:
+    """Return a salted PBKDF2 hash for an email/password login."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt.encode(), _PBKDF2_ITERATIONS
+    ).hex()
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt}${digest}"
+
+
+def verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    """Return True when the password matches the stored PBKDF2 hash."""
+    if not password or not stored_hash:
+        return False
+    try:
+        scheme, iterations, salt, digest = stored_hash.split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        computed = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), salt.encode(), int(iterations)
+        ).hex()
+        return hmac.compare_digest(computed, digest)
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Session cookie (HMAC-SHA256 signed, contains user_id + timestamp)
 # ---------------------------------------------------------------------------
 
+def _session_mac_key(password_hash: Optional[str]) -> bytes:
+    """Signing key bound to the user's current password hash.
+
+    When the password is set or reset, the hash changes, so every session
+    token issued before the reset stops verifying.
+    """
+    return f"{config.SECRET_KEY}|{password_hash or ''}".encode()
+
+
 def create_session_token(user_id: int) -> str:
     """Create a signed session token embedding user_id and issue timestamp."""
+    import db
+
+    password_hash = db.get_user_password_hash(user_id)
     timestamp = str(int(time.time()))
     payload = f"{user_id}:{timestamp}"
     sig = hmac.new(
-        config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256
+        _session_mac_key(password_hash), payload.encode(), hashlib.sha256
     ).hexdigest()
     return f"{payload}.{sig}"
 
@@ -86,22 +130,31 @@ def verify_session_token(token: str) -> Optional[int]:
     """
     Verify token signature and expiry.
     Returns the user_id (int) on success, None on any failure.
+    A token is rejected when the user's password hash changed after it was issued.
     """
     if not token or not isinstance(token, str) or "." not in token:
         return None
     try:
         payload, sig = token.rsplit(".", 1)
+        user_id_str, timestamp_str = payload.split(":", 1)
+        user_id = int(user_id_str)
+        ts = int(timestamp_str)
+    except Exception:
+        return None
+    try:
+        import db
+
         expected = hmac.new(
-            config.SECRET_KEY.encode(), payload.encode(), hashlib.sha256
+            _session_mac_key(db.get_user_password_hash(user_id)),
+            payload.encode(),
+            hashlib.sha256,
         ).hexdigest()
         if not hmac.compare_digest(sig, expected):
             return None
-        user_id_str, timestamp_str = payload.split(":", 1)
-        ts = int(timestamp_str)
         max_age = config.SESSION_MAX_AGE_DAYS * 86400
         if time.time() - ts > max_age:
             return None
-        return int(user_id_str)
+        return user_id
     except Exception:
         return None
 
